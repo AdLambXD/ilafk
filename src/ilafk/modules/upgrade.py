@@ -227,30 +227,34 @@ class UpgradeModule(Module):
         super().__init__(ctx)
         cfg = ctx.config.upgrade or {}
         module_cfg = cfg.get("module", {})
-        self.interval = float(module_cfg.get("interval_s", 90))
+        self.interval = float(module_cfg.get("interval_s", 20))
         self.dry_run = bool(module_cfg.get("dry_run", True))
         self.max_per_hour = int(module_cfg.get("max_upgrades_per_hour", 6))
         # 每轮最多提交几次。实测：升级后按钮会有一段时间没反应，
         # 所以每轮只点一次，剩下的交给下一轮。
         self.max_per_cycle = int(module_cfg.get("max_per_cycle", 1))
         # 队列满时等多久再看。没有倒计时 OCR 之前先按固定值等，带随机抖动。
-        self.wait_full_s = float(module_cfg.get("wait_full_s", 240))
+        self.wait_full_s = float(module_cfg.get("wait_full_s", 90))
         self.fail_snapshot = bool(module_cfg.get("fail_snapshot", True))
         self.snapshot_cooldown_s = float(module_cfg.get("snapshot_cooldown_s", 300))
+        # 点完必须等动画走完再判页面，否则会把"还在转场"当成"没进去"
+        self.action_settle_s = float(module_cfg.get("action_settle_s", 3.0))
+        # 连点强化时不用等满 3 秒，只要按钮状态稳定下来
+        self.enhance_settle_s = float(module_cfg.get("enhance_settle_s", 1.2))
 
         # 逐建筑「强化」策略（没有一键升级的账号用）
         strategy = cfg.get("strategy", {})
         self.enhance = bool(strategy.get("enhance", True))
         self.enhance_max_per_cycle = int(strategy.get("enhance_max_per_cycle", 12))
         self.enhance_idle_buildings = int(strategy.get("enhance_idle_buildings", 3))
-        self.enhance_wait_s = float(strategy.get("enhance_wait_s", 1200))
+        self.enhance_wait_s = float(strategy.get("enhance_wait_s", 300))
         self.skip_ttl_s = float(strategy.get("skip_ttl_s", 3600))
         self._skip: dict[str, float] = {}
         self._idle_streak = 0
         self._last_card: str | None = None
         self._enhance_count = 0
 
-        self.ticker = Ticker(self.interval, jitter=0.35, backoff_factor=1.7, backoff_max=600.0)
+        self.ticker = Ticker(self.interval, jitter=0.35, backoff_factor=1.7, backoff_max=180.0)
         self._rng = random.Random()
         self._clicks: list[float] = []
         self._panel_open = False
@@ -375,7 +379,7 @@ class UpgradeModule(Module):
         if step is Step.WAIT_NO_ONEKEY:
             # 没有「一键升级」，且逐建筑强化被配置关掉了：只报状态，不点。
             self._set_state("本账号没有「一键升级」，逐建筑强化已关闭（strategy.enhance = false）")
-            return Outcome(hold_s=600.0)
+            return Outcome(hold_s=300.0)
 
         if step is Step.OPEN_BUILDING:
             return self._open_building(window, frame)
@@ -385,7 +389,7 @@ class UpgradeModule(Module):
 
         if step is Step.LEAVE_DETAIL:
             self._leave_detail(window)
-            return Outcome(hold_s=30.0)
+            return Outcome(hold_s=5.0)
 
         if step is Step.EXPAND_LIST:
             return Outcome(progress=self._expand_list(window))
@@ -414,7 +418,7 @@ class UpgradeModule(Module):
             self.note_error("未校准 btn_base_tab")
             return False
         self.ctx.input.click(*center)
-        time.sleep(1.6)
+        self._settle()
         frame = self.ctx.capturer.grab(window)
         if frame is not None:
             view, _ = self._detect_view(frame)
@@ -434,7 +438,7 @@ class UpgradeModule(Module):
             self.note_error("未校准 btn_collapse")
             return False
         self.ctx.input.click(*center)
-        time.sleep(1.0)
+        self._settle()
         return True
 
     # ---------------- 逐建筑强化（没有一键升级的账号） ----------------
@@ -537,7 +541,7 @@ class UpgradeModule(Module):
             self._set_state(f"建筑列表，会点「{card.label}」（dry-run 不点）")
             return Outcome()
         self.ctx.input.click(card.cx, card.cy)
-        time.sleep(1.3)
+        self._settle()
         after = self.ctx.capturer.grab(window)
         if after is not None and self._detect_view(after)[0] is View.DETAIL:
             self._last_card = card.name
@@ -545,7 +549,7 @@ class UpgradeModule(Module):
             return Outcome(progress=True)
         self._set_state(f"点「{card.label}」没进详情，先跳过它")
         self._skip_card(card.name)
-        return Outcome()
+        return Outcome(hold_s=10.0)
 
     def _enhance_available(self, frame) -> bool:
         box = self.region_px(R_ENHANCE, frame.width, frame.height)
@@ -568,7 +572,7 @@ class UpgradeModule(Module):
                 break
             self.ctx.input.click(*center)
             clicks += 1
-            time.sleep(0.45)
+            self._settle("enhance")
             frame = self.ctx.capturer.grab(window) or frame
         if clicks:
             self._enhance_count += clicks
@@ -590,7 +594,7 @@ class UpgradeModule(Module):
             )
             return Outcome(hold_s=self.enhance_wait_s)
         self._set_state(f"「{name}」强化不动（建造中或资源不足），换下一个")
-        return Outcome()
+        return Outcome(hold_s=8.0)
 
     def _leave_detail(self, window) -> bool:
         center = self.region_center(R_COLLAPSE, *window.size)
@@ -598,7 +602,7 @@ class UpgradeModule(Module):
             self.note_error("未校准 btn_collapse")
             return False
         self.ctx.input.click(*center)
-        time.sleep(1.0)
+        self._settle()
         after = self.ctx.capturer.grab(window)
         if after is None:
             return False
@@ -621,7 +625,7 @@ class UpgradeModule(Module):
             if not self._handle_panel(panel):
                 break
             submitted += 1
-            time.sleep(1.0)
+            self._settle()
 
         if submitted:
             self._set_state(f"本轮已提交 {submitted} 次升级")
@@ -636,12 +640,11 @@ class UpgradeModule(Module):
             return False
         for attempt in range(2):
             self.ctx.input.click(*center)
-            time.sleep(1.6)
+            self._settle()
             frame = self.ctx.capturer.grab(window)
             if frame is not None and self._panel_visible(frame):
                 return True
             self.log.debug("一键升级第 %d 次没打开面板", attempt + 1)
-            time.sleep(0.5)
         return False
 
     def _explain_open_failure(self, window, frame) -> Outcome:
@@ -672,7 +675,7 @@ class UpgradeModule(Module):
                 self._set_state("面板已开，但没勾「基地升级优先」")
                 return False
             self.ctx.input.click(*center)
-            time.sleep(0.5)
+            self._settle()
             frame = self.ctx.capturer.grab(self.ctx.window()) or frame
 
         ratio = self._orange_ratio(frame)
@@ -697,7 +700,7 @@ class UpgradeModule(Module):
             return False
         self.ctx.input.click(*center)
         self._clicks.append(time.time())
-        time.sleep(2.0)
+        self._settle()
 
         after = self.ctx.capturer.grab(self.ctx.window())
         if after is not None and self._panel_visible(after):
@@ -724,7 +727,7 @@ class UpgradeModule(Module):
         if center is None:
             return
         self.ctx.input.click(*center)
-        time.sleep(0.8)
+        self._settle()
         after = self.ctx.capturer.grab(window)
         self._panel_open = bool(after is not None and self._panel_visible(after))
 
@@ -802,6 +805,16 @@ class UpgradeModule(Module):
             self.log.debug("失败截图保存失败: %s", exc)
 
     # ---------------- 状态 ----------------
+    def _settle(self, kind: str = "action") -> None:
+        """点完之后等动画走完再判页面。
+
+        实测 1.3~1.6 秒经常还在转场，会把「已进入详情」误判成「没进去」；
+        页面级动作统一等 3 秒，连点强化只要按钮状态稳定，等 1.2 秒。
+        """
+        delay = self.enhance_settle_s if kind == "enhance" else self.action_settle_s
+        if delay > 0:
+            time.sleep(delay)
+
     def _set_state(self, text: str) -> None:
         """状态变化时写一条日志，方便无人值守时回看发生了什么。"""
         if text != getattr(self, "_last_state", None):

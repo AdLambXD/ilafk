@@ -3,17 +3,20 @@
 [module]
 # true = 启动后自动开始跑（F6 可开关）
 enabled = false
-# 检查间隔（秒），实际会加随机抖动；连续没进展时指数退避到 600 秒
-interval_s = 90
+# 检查间隔（秒），实际会加随机抖动。动作成功或失败都会按这个节奏重来。
+interval_s = 20
 # 只读模式：只识别和打印，不点击
 dry_run = false
 # 每小时最多点几次升级（HUD 会显示还剩多少次）
 max_upgrades_per_hour = 6
 # 每轮最多提交几次（基地两个建造队列位）
 max_per_cycle = 2
-# 读到队列满（2/2）后等多久再看一次。带 ±15% 抖动。
-# 以后接上倒计时 OCR 会改成按真实剩余时间等。
-wait_full_s = 240
+# 队列满（2/2）后等多久再看一次，带 ±15% 抖动
+wait_full_s = 90
+# 点完等多久再判页面。实测 1.5 秒还在转场，会把「已进入」误判成「没进去」
+action_settle_s = 3.0
+# 连点「强化」时每次之间等多久（只看按钮状态，不用等满 3 秒）
+enhance_settle_s = 1.2
 # 点不开又解释不了时存一张现场图（reports/fail_*.png），方便回头查
 fail_snapshot = true
 # 两次存图的最小间隔（秒），防止刷屏占盘
@@ -31,7 +34,7 @@ enhance = true
 enhance_max_per_cycle = 12
 # 连续几个建筑都强化不动（建造中 / 资源不足）就判定"资源见底"，歇多久
 enhance_idle_buildings = 3
-enhance_wait_s = 1200
+enhance_wait_s = 300
 # 一个建筑点过之后多久再回头看（等级升级建造要时间，先按 1 小时）
 skip_ttl_s = 3600
 
