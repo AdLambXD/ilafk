@@ -42,6 +42,11 @@ class Ticker:
     def skip(self, seconds: float) -> None:
         self._next = time.monotonic() + max(0.0, seconds)
 
+    def next_in(self, now: float | None = None) -> float:
+        """还有多少秒到期（给 HUD 显示用）。"""
+        now = time.monotonic() if now is None else now
+        return max(0.0, self._next - now)
+
     @property
     def backoff(self) -> float:
         return self._backoff

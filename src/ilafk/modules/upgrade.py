@@ -1,21 +1,23 @@
 """自动升本。
 
-真实界面（2560x1600 实测，2026-12-07）：
+真实界面（2560x1600 实测，2026-12-07；2026-12-08 补充两个子视图）：
 
-    基地主界面（3D 基地 + 底部页签）
+    基地主界面（3D 基地 + 底部「基地建设」页签）
         └─ 点底部「基地建设」页签
-              └─ 基地建设页（右上「一键升级」）
-                    └─ 点「一键升级」
-                          └─ 一键升级面板
-                                ├─ 候选列表（港区扩建 / 战地指挥中心 / …）
-                                ├─ 消耗资源
-                                ├─ 勾选「基地升级优先」
-                                └─ 橙色「升级」
+              ├─ 基地建设 · 全景视图（3D 基地 + 底部三条区域，能看到队列倒计时）
+              │      └─ 再点一次底部「基地建设」页签 → 展开建筑列表
+              └─ 基地建设 · 建筑列表（右上「一键升级」文字按钮）
+                     └─ 点「一键升级」→ 面板 → 橙色「升级」
+
+关键教训：**右上那个位置在两个子视图里是两个不同的按钮**。
+全景视图里是分享/折叠，只有列表视图里才是「一键升级」。
+所以现在的流程是「先判断在哪个视图、队列占了几格，再决定动作」，
+不再靠"点了没反应"去猜。
 
 判定链全部以画面为依据，不读内存：
-    - 在哪个页面 = 模板匹配（页签 / 标题 / 面板标记）
-    - 能进面板吗 = 点完重新抓帧看面板标记。实测：两个建造队列都占满、
-                   或没有可升级项时，点「一键升级」界面毫无反应。
+    - 在哪个视图 = 模板匹配（一键升级 / 基地建设页签 / 左上标题）
+    - 队列占几格 = 底部计数条 OCR（0/2、1/2、2/2）；读不到就是"未知"，绝不猜成空位
+    - 能进面板吗 = 点完重新抓帧看面板标记
     - 能不能点   = 橙色按钮像素占比（灰掉 = 队列满 / 资源不足）
     - 勾没勾     = 勾选框里橙色方块占比
 
@@ -25,23 +27,99 @@
 
 from __future__ import annotations
 
+import random
+import re
 import time
+from dataclasses import dataclass
+from enum import StrEnum
 
 from ..core.pages import PageKind
+from ..core.paths import REPORT_DIR
 from ..core.schedule import Ticker
-from ..core.vision import find_best
+from ..core.vision import find_best, save_png
 from .base import Module
 
 ORANGE_LO = (10, 120, 150)
 ORANGE_HI = (30, 255, 255)
 
 TMPL_PANEL = "anchor_base_first"   # 面板底部「基地升级优先」
-TMPL_ONEKEY = "anchor_onekey_btn"  # 右上「一键升级」
-TMPL_TAB = "anchor_base_tab"       # 底部「基地建设」页签
+TMPL_ONEKEY = "anchor_onekey_btn"  # 右上「一键升级」：只在建筑列表视图出现
+
+R_ONEKEY = "btn_onekey"
+R_TAB = "btn_base_tab"
+R_COLLAPSE = "btn_collapse"
+R_QUEUE = "queue_counter"          # 底部队列计数（0/2、1/2、2/2），需真机标定
 
 PANEL_THRESHOLD = 0.80
 ONEKEY_THRESHOLD = 0.85
-TAB_THRESHOLD = 0.85
+
+
+class View(StrEnum):
+    """基地建设页面的子视图。"""
+
+    PANEL = "面板"
+    BUILD_LIST = "建筑列表"   # 右上「一键升级」
+    BASE_3D = "基地全景"      # 3D 基地 + 底部区域条，显示队列倒计时
+    BASE_MAIN = "基地主界面"  # 只有底部页签
+    OTHER = "其它"
+
+
+class Step(StrEnum):
+    """这一轮该干什么。决策与执行分开，方便离线单测。"""
+
+    HANDLE_PANEL = "处理面板"
+    OPEN_PANEL = "点一键升级"
+    EXPAND_LIST = "展开建筑列表"
+    COLLAPSE = "收起回全景"
+    WAIT_FULL = "队列满，等"
+    WAIT = "等"
+
+
+_QUEUE_RE = re.compile(r"(\d{1,2})\s*[/／|]\s*(\d{1,2})")
+
+
+def parse_queue_text(text: str) -> tuple[int, int] | None:
+    """从 OCR 文字里抠出 (已占用, 总数)。认不出或数不合理就返回 None。"""
+    match = _QUEUE_RE.search(text or "")
+    if not match:
+        return None
+    used, total = int(match.group(1)), int(match.group(2))
+    if total <= 0 or total > 8 or used < 0 or used > total:
+        return None
+    return used, total
+
+
+def queue_is_full(queue: tuple[int, int] | None) -> bool | None:
+    """None = 没读到，不代表空位。"""
+    if queue is None:
+        return None
+    return queue[0] >= queue[1]
+
+
+def decide(view: View, queue: tuple[int, int] | None) -> Step:
+    """纯决策：知道视图和队列占用后，这一轮该做什么。
+
+    队列读不到（None）时按「不空」处理：先去列表视图试一次，
+    试不出结果再退避——宁可少升一次，也不空转点按钮。
+    """
+    full = queue_is_full(queue)
+    if view is View.PANEL:
+        return Step.HANDLE_PANEL
+    if view is View.BUILD_LIST:
+        return Step.COLLAPSE if full else Step.OPEN_PANEL
+    if view is View.BASE_3D:
+        return Step.WAIT_FULL if full else Step.EXPAND_LIST
+    if view is View.BASE_MAIN:
+        return Step.EXPAND_LIST
+    return Step.WAIT
+
+
+@dataclass
+class Outcome:
+    """一轮的结果：算不算"有进展"，以及要不要压住下一次检查。"""
+
+    progress: bool = False
+    hold_s: float | None = None
 
 
 class UpgradeModule(Module):
@@ -59,55 +137,68 @@ class UpgradeModule(Module):
         # 每轮最多提交几次。实测：升级后按钮会有一段时间没反应，
         # 所以每轮只点一次，剩下的交给下一轮。
         self.max_per_cycle = int(module_cfg.get("max_per_cycle", 1))
-        self.ticker = Ticker(self.interval, jitter=0.4, backoff_max=600.0)
+        # 队列满时等多久再看。没有倒计时 OCR 之前先按固定值等，带随机抖动。
+        self.wait_full_s = float(module_cfg.get("wait_full_s", 240))
+        self.fail_snapshot = bool(module_cfg.get("fail_snapshot", True))
+        self.snapshot_cooldown_s = float(module_cfg.get("snapshot_cooldown_s", 300))
+
+        self.ticker = Ticker(self.interval, jitter=0.35, backoff_factor=1.7, backoff_max=600.0)
+        self._rng = random.Random()
         self._clicks: list[float] = []
-        self._set_state("未检查")
         self._panel_open = False
+        self._view = View.OTHER
+        self._queue: tuple[int, int] | None = None
+        self._last_snapshot = 0.0
+        self._set_state("未检查")
 
     # ---------------- 主循环 ----------------
     def tick(self) -> None:
         if not self.ticker.due():
             return
         try:
-            progress = self._step()
+            outcome = self._step()
         except Exception as exc:
             self.note_error(f"升本异常: {exc}")
             self.ticker.reset(success=False)
             return
-        self.ticker.reset(success=progress)
-        if progress:
+        if outcome.hold_s is not None:
+            # 队列满 / 刚收起：按自己的节奏等，不让指数退避覆盖
+            self.ticker.skip(outcome.hold_s)
+        else:
+            self.ticker.reset(success=outcome.progress)
+        if outcome.progress:
             self.ctx.safety.mark_progress()
 
-    def _step(self) -> bool:
+    def _step(self) -> Outcome:
         window = self.ctx.window()
         if window is None:
             self._set_state("找不到游戏窗口")
-            return False
+            return Outcome()
         frame = self.ctx.capturer.grab(window)
         if frame is None:
             self._set_state("抓帧失败")
-            return False
+            return Outcome()
 
         # 面板优先：面板开着时底下的页面依然可见，不能只靠页面识别
         self._panel_open = self._panel_visible(frame)
         if self._panel_open:
-            return self._handle_panel(frame)
+            self._view = View.PANEL
+            return Outcome(progress=self._handle_panel(frame))
 
-        if self._matches(frame, TMPL_ONEKEY, "btn_onekey", ONEKEY_THRESHOLD):
-            return self._submit_round(window)
+        self._view, kind = self._detect_view(frame)
+        if self._view is View.OTHER:
+            if kind is PageKind.GALAXY_LIST:
+                self._set_state("客户端停在选服界面（星系列表），需要人工登录")
+                self.note_error("在选服界面：自动升本暂停，等人处理")
+                return Outcome()
+            self._set_state(f"当前页面「{kind.value}」，不认识（只等不动）")
+            return Outcome()
 
-        if self._matches(frame, TMPL_TAB, "btn_base_tab", TAB_THRESHOLD):
-            return self._enter_build_page(window)
+        self._queue = self._read_queue(frame)
+        step = decide(self._view, self._queue)
+        return self._run_step(step, window, frame)
 
-        kind = self.ctx.pages.detect(frame, None).kind
-        if kind is PageKind.GALAXY_LIST:
-            self._set_state("客户端停在选服界面（星系列表），需要人工登录")
-            self.note_error("在选服界面：自动升本暂停，等人处理")
-            return False
-        self._set_state(f"当前页面「{kind.value}」，不认识（只等不动）")
-        return False
-
-    # ---------------- 页面判断 ----------------
+    # ---------------- 视图判断 ----------------
     def _matches(self, frame, template_name: str, region_name: str, threshold: float) -> bool:
         template = self.ctx.pages.cache.get(template_name, threshold)
         if template is None:
@@ -118,57 +209,100 @@ class UpgradeModule(Module):
     def _panel_visible(self, frame) -> bool:
         return self._matches(frame, TMPL_PANEL, "panel_search", PANEL_THRESHOLD)
 
-    # ---------------- 导航 ----------------
-    def _enter_build_page(self, window) -> bool:
-        """基地主界面 → 点底部「基地建设」页签。"""
+    def _detect_view(self, frame) -> tuple[View, PageKind]:
+        """返回 (子视图, 页面种类)。页面种类只用于日志和兜底判断。"""
+        if self._matches(frame, TMPL_ONEKEY, R_ONEKEY, ONEKEY_THRESHOLD):
+            return View.BUILD_LIST, PageKind.BASE_BUILD
+        kind = self.ctx.pages.detect(frame).kind
+        if kind is PageKind.BASE_BUILD:
+            # 有「基地建设」标题但没有「一键升级」→ 全景视图
+            return View.BASE_3D, kind
+        if kind is PageKind.BASE_MAIN:
+            return View.BASE_MAIN, kind
+        return View.OTHER, kind
+
+    # ---------------- 执行 ----------------
+    def _run_step(self, step: Step, window, frame) -> Outcome:
+        if step is Step.WAIT_FULL:
+            wait = self.wait_full_s * self._rng.uniform(0.85, 1.15)
+            self._set_state(f"建造队列已满（{self._queue_text()}），{wait:.0f} 秒后再看")
+            return Outcome(hold_s=wait)
+
+        if step is Step.EXPAND_LIST:
+            return Outcome(progress=self._expand_list(window))
+
+        if step is Step.OPEN_PANEL:
+            return self._open_and_submit(window, frame)
+
+        if step is Step.COLLAPSE:
+            # 列表视图看不到倒计时，先收起来回全景，再按满队列的节奏等
+            self._collapse(window)
+            wait = self.wait_full_s * self._rng.uniform(0.85, 1.15)
+            self._set_state(f"队列已满（{self._queue_text()}），已收起回全景，{wait:.0f} 秒后再看")
+            return Outcome(progress=True, hold_s=wait)
+
+        self._set_state(f"在「{self._view.value}」，这一轮不动")
+        return Outcome()
+
+    def _expand_list(self, window) -> bool:
+        """基地主界面 / 全景视图 → 点底部「基地建设」页签。"""
         if self.dry_run:
-            self._set_state("在基地主界面（dry-run 不点页签）")
+            self._set_state(f"在{self._view.value}（dry-run 不点「基地建设」页签）")
             self.log.info("[dry-run] 本该点底部「基地建设」页签")
             return False
-        center = self.region_center("btn_base_tab", *window.size)
+        center = self.region_center(R_TAB, *window.size)
         if center is None:
             self.note_error("未校准 btn_base_tab")
             return False
         self.ctx.input.click(*center)
         time.sleep(1.6)
         frame = self.ctx.capturer.grab(window)
-        if frame is not None and self._matches(frame, TMPL_ONEKEY, "btn_onekey", ONEKEY_THRESHOLD):
-            self._set_state("已进入基地建设页")
-            self.log.info("已从基地主界面进入基地建设页")
+        if frame is not None and self._matches(frame, TMPL_ONEKEY, R_ONEKEY, ONEKEY_THRESHOLD):
+            self._set_state("已展开建筑列表（右上有一键升级）")
+            self.log.info("已从「%s」进入建筑列表", self._view.value)
             return True
-        self._set_state("点了「基地建设」页签但没进去，等下一轮")
+        self._set_state("点了「基地建设」页签但没看到一键升级，等下一轮")
         return False
 
+    def _collapse(self, window) -> bool:
+        if self.dry_run:
+            self._set_state("建筑列表（dry-run 不收起重试）")
+            return False
+        center = self.region_center(R_COLLAPSE, *window.size)
+        if center is None:
+            self.note_error("未校准 btn_collapse")
+            return False
+        self.ctx.input.click(*center)
+        time.sleep(1.0)
+        return True
+
     # ---------------- 开面板 + 提交 ----------------
-    def _submit_round(self, window) -> bool:
+    def _open_and_submit(self, window, frame) -> Outcome:
         if self.dry_run:
             self._set_state("基地建设页，一键升级可点（dry-run 不点）")
             self.log.info("[dry-run] 本该点「一键升级」")
-            return False
+            return Outcome()
 
         submitted = 0
         for _ in range(max(1, self.max_per_cycle)):
             if not self._try_open(window):
-                if submitted == 0:
-                    self._set_state("一键升级点不开：建造队列已满（或没有可升级项），等下一轮")
-                break
+                return self._explain_open_failure(window, frame)
             panel = self.ctx.capturer.grab(window)
             if panel is None:
                 break
             if not self._handle_panel(panel):
                 break
             submitted += 1
-            time.sleep(1.2)
+            time.sleep(1.0)
 
         if submitted:
             self._set_state(f"本轮已提交 {submitted} 次升级")
-            self.ctx.safety.mark_progress()
-            return True
-        return False
+            return Outcome(progress=True)
+        return Outcome()
 
     def _try_open(self, window) -> bool:
-        """点「一键升级」并确认面板真的开了；打不开就是"现在没事可做"。"""
-        center = self.region_center("btn_onekey", *window.size)
+        """点「一键升级」并确认面板真的开了。"""
+        center = self.region_center(R_ONEKEY, *window.size)
         if center is None:
             self.note_error("未校准 btn_onekey（先运行 uv run ilafk calibrate）")
             return False
@@ -181,6 +315,25 @@ class UpgradeModule(Module):
             self.log.debug("一键升级第 %d 次没打开面板", attempt + 1)
             time.sleep(0.5)
         return False
+
+    def _explain_open_failure(self, window, frame) -> Outcome:
+        """面板没开：分清是队列满、视图被切走，还是真没反应。"""
+        after = self.ctx.capturer.grab(window) or frame
+        queue = self._read_queue(after)
+        if queue_is_full(queue):
+            self._queue = queue
+            wait = self.wait_full_s * self._rng.uniform(0.85, 1.15)
+            self._set_state(f"面板没开：队列已满（{self._queue_text()}），{wait:.0f} 秒后再看")
+            return Outcome(hold_s=wait)
+
+        view, kind = self._detect_view(after)
+        if view is not View.BUILD_LIST:
+            self._set_state(f"面板没开：画面变成了「{view.value}/{kind.value}」，下一轮重来")
+            return Outcome()
+
+        self._snapshot(after, "onekey_no_effect")
+        self._set_state("一键升级点不开，也看不出原因（已存失败截图），退避重试")
+        return Outcome()
 
     # ---------------- 面板内 ----------------
     def _handle_panel(self, frame) -> bool:
@@ -247,6 +400,32 @@ class UpgradeModule(Module):
         after = self.ctx.capturer.grab(window)
         self._panel_open = bool(after is not None and self._panel_visible(after))
 
+    # ---------------- 队列 ----------------
+    def _read_queue(self, frame) -> tuple[int, int] | None:
+        """读底部队列计数。区域没标定或 OCR 不认就返回 None（= 未知）。"""
+        if frame is None:
+            return None
+        box = self.region_px(R_QUEUE, frame.width, frame.height)
+        if box is None:
+            return None
+        x1, y1, x2, y2 = box
+        roi = frame.image[y1:y2, x1:x2]
+        if roi.size == 0:
+            return None
+        import cv2
+
+        big = cv2.resize(roi, None, fx=3.0, fy=3.0, interpolation=cv2.INTER_CUBIC)
+        for item in self.ctx.ocr.read(big, min_score=0.3):
+            parsed = parse_queue_text(item.text)
+            if parsed is not None:
+                return parsed
+        return None
+
+    def _queue_text(self) -> str:
+        if self._queue is None:
+            return "队列未知"
+        return f"队列 {self._queue[0]}/{self._queue[1]}"
+
     # ---------------- 判定 ----------------
     def _base_first_checked(self, frame) -> bool:
         box = self.region_px("chk_base_first", frame.width, frame.height)
@@ -278,6 +457,22 @@ class UpgradeModule(Module):
         self._clicks = [t for t in self._clicks if t > cutoff]
         return len(self._clicks) < self.max_per_hour
 
+    # ---------------- 失败取证 ----------------
+    def _snapshot(self, frame, tag: str) -> None:
+        """存一张现场图，方便无人值守后回看"当时到底是什么画面"。"""
+        if not self.fail_snapshot or frame is None:
+            return
+        now = time.monotonic()
+        if now - self._last_snapshot < self.snapshot_cooldown_s:
+            return
+        self._last_snapshot = now
+        path = REPORT_DIR / time.strftime(f"fail_{tag}_%Y%m%d_%H%M%S.png")
+        try:
+            save_png(path, frame.image)
+            self.log.warning("失败截图已保存: %s", path.name)
+        except Exception as exc:  # pragma: no cover - 磁盘问题才走到
+            self.log.debug("失败截图保存失败: %s", exc)
+
     # ---------------- 状态 ----------------
     def _set_state(self, text: str) -> None:
         """状态变化时写一条日志，方便无人值守时回看发生了什么。"""
@@ -287,5 +482,8 @@ class UpgradeModule(Module):
 
     def status(self) -> str:
         mode = "dry-run" if self.dry_run else "执行"
-        panel = "面板开" if self._panel_open else "面板关"
-        return f"升本[{mode}/{panel}]: {self._last_state}"
+        left = max(0, self.max_per_hour - len(self._clicks))
+        return (
+            f"升本[{mode}/{self._queue_text()}]: {self._last_state}"
+            f" | 下次 {self.ticker.next_in():.0f}s，本小时还剩 {left}/{self.max_per_hour}"
+        )
