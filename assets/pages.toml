@@ -11,6 +11,11 @@
 templates = ["anchor_galaxy_title"]
 threshold = 0.90
 
+[pages."星图"]
+# 星图底部状态栏的「前往寻宝」雷达图标，基地界面没有这个
+templates = ["anchor_map_tabs"]
+threshold = 0.85
+
 [pages."基地主界面"]
 # 底部中间的「基地建设」页签：只在 3D 基地主界面出现
 templates = ["anchor_base_tab"]
