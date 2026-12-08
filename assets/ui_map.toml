@@ -163,6 +163,69 @@ box = [
 ]
 to = "基地主界面"
 
+[[pages."基地建设".elements]]
+name = "base_level"
+type = "text"
+box = [
+    0.015,
+    0.82,
+    0.075,
+    0.93,
+]
+expect = "\\d{1,2}"
+note = "左下徽章里的基地等级数字（美术字，OCR 可能读不出）"
+optional = true
+
+[[pages."基地建设".elements]]
+name = "expand_drag"
+type = "drag"
+box = [
+    0.01,
+    0.81,
+    0.08,
+    0.93,
+]
+note = "从徽章中心按住左键向上拖，徽章变「扩建」"
+dx = 0
+dy = -600
+
+[[pages."基地建设".elements]]
+name = "expand_button"
+type = "button"
+box = [
+    0.437,
+    0.723,
+    0.563,
+    0.782,
+]
+note = "底部「扩建」确认按钮（扩建计时中变灰）"
+optional = true
+
+[[pages."基地建设".elements]]
+name = "expand_countdown"
+type = "text"
+box = [
+    0.44,
+    0.7,
+    0.56,
+    0.726,
+]
+expect = "\\d{1,3}:\\d{2}:\\d{2}"
+note = "扩建倒计时"
+optional = true
+
+[[pages."基地建设".elements]]
+name = "expand_cost"
+type = "text"
+box = [
+    0.437,
+    0.676,
+    0.563,
+    0.702,
+]
+note = "扩建消耗（当前/需求）"
+optional = true
+
 [pages."建筑详情"]
 priority = 10
 

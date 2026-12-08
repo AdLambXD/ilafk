@@ -49,6 +49,7 @@ TYPE_LABEL = {
     "list": "列表区",
     "button": "点击区",
     "back": "返回区",
+    "drag": "拖拽",
 }
 TYPE_COLOR = {
     "anchor": "#ffd479",
@@ -57,6 +58,7 @@ TYPE_COLOR = {
     "list": "#39d353",
     "button": "#ff8a3d",
     "back": "#ff5d5d",
+    "drag": "#ff66cc",
 }
 SAFE_NAME = re.compile(r"[^0-9A-Za-z_\u4e00-\u9fff]+")
 
@@ -265,6 +267,8 @@ class CalibrationCenter:
         self.elem_to = tk.StringVar()
         self.elem_rows = tk.StringVar()
         self.elem_cols = tk.StringVar()
+        self.elem_dx = tk.StringVar()
+        self.elem_dy = tk.StringVar()
         self.elem_score = tk.StringVar(value="-")
 
         tk.Label(props, text="名称").grid(row=0, column=0, sticky="e")
@@ -287,6 +291,11 @@ class CalibrationCenter:
         tk.Label(props, textvariable=self.elem_score, width=10, anchor="w").grid(row=1, column=5, sticky="w")
         tk.Button(props, text="保存元素", command=self._save_element).grid(row=1, column=6, padx=6)
         tk.Button(props, text="验证本页", command=self._verify_current_page).grid(row=0, column=6, padx=6)
+        # drag 类型用：从框中心按住左键拖 (dx, dy) 像素（dy 负数 = 向上）
+        tk.Label(props, text="拖拽 dx/dy(px)").grid(row=2, column=0, sticky="e")
+        tk.Entry(props, textvariable=self.elem_dx, width=6).grid(row=2, column=1, sticky="w", padx=4)
+        tk.Entry(props, textvariable=self.elem_dy, width=6).grid(row=2, column=1, sticky="e", padx=4)
+        tk.Label(props, text="（dy 负数=向上拖）", fg="#8a97a3").grid(row=2, column=2, columnspan=3, sticky="w")
 
     # ---------------- 速本路线 ----------------
     def _build_routes_tab(self) -> None:
@@ -781,6 +790,8 @@ class CalibrationCenter:
         self.elem_to.set(element.to or "")
         self.elem_rows.set(str(element.rows or ""))
         self.elem_cols.set(str(element.cols or ""))
+        self.elem_dx.set(str(element.dx or ""))
+        self.elem_dy.set(str(element.dy or ""))
         self._update_score(element)
         self._redraw()
 
@@ -973,6 +984,8 @@ class CalibrationCenter:
         element.to = self.elem_to.get().strip() or None
         element.rows = int(self.elem_rows.get()) if self.elem_rows.get().strip().isdigit() else None
         element.cols = int(self.elem_cols.get()) if self.elem_cols.get().strip().isdigit() else None
+        element.dx = _to_int(self.elem_dx.get(), 0)
+        element.dy = _to_int(self.elem_dy.get(), 0)
         if element.needs_template and not element.template:
             self._crop_template(element)
         if old_name != element.name:
@@ -1114,6 +1127,10 @@ class CalibrationCenter:
             elif element.type == "list":
                 detail = f"rows={element.rows} cols={element.cols}"
                 good = True
+            elif element.type == "drag":
+                start, end = element.drag_points(self.frame.width, self.frame.height)
+                detail = f"{start} -> {end}（{element.dx:+d},{element.dy:+d}）"
+                good = bool(element.dx or element.dy)
             else:
                 detail = f"-> {element.to or '（未填目标页）'}"
                 good = bool(element.to)
@@ -1187,6 +1204,13 @@ def _prompt_int(root: tk.Tk, title: str, label: str, initial: int = 0) -> int | 
     return simpledialog.askinteger(
         title, label, initialvalue=initial, minvalue=0, maxvalue=20, parent=root
     )
+
+
+def _to_int(text: str, default: int) -> int:
+    try:
+        return int(str(text).strip())
+    except (TypeError, ValueError):
+        return default
 
 
 def main() -> int:

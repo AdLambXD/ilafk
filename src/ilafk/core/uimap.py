@@ -29,7 +29,7 @@ from .vision import TemplateCache, find_best
 
 log = logging.getLogger(__name__)
 
-ELEMENT_TYPES = ("anchor", "text", "image", "list", "button", "back")
+ELEMENT_TYPES = ("anchor", "text", "image", "list", "button", "back", "drag")
 
 # 页面认定的最低分（锚点模板分）
 PAGE_THRESHOLD = 0.85
@@ -59,6 +59,9 @@ class Element:
     cols: int | None = None
     note: str | None = None
     optional: bool = False
+    # drag 类型：从框中心按住左键拖 (dx, dy) 像素（屏幕像素，dy 负数=向上）
+    dx: int = 0
+    dy: int = 0
 
     # ---------------- 坐标 ----------------
     def px(self, width: int, height: int) -> tuple[int, int, int, int]:
@@ -89,6 +92,11 @@ class Element:
     @property
     def clickable(self) -> bool:
         return self.type in ("button", "back")
+
+    def drag_points(self, width: int, height: int) -> tuple[tuple[int, int], tuple[int, int]]:
+        """drag 元素：返回 (起点, 终点) 客户区像素坐标。"""
+        start = self.center(width, height)
+        return start, (start[0] + self.dx, start[1] + self.dy)
 
     @property
     def needs_template(self) -> bool:
@@ -199,6 +207,9 @@ class UiMap:
                     entry["note"] = element.note
                 if element.optional:
                     entry["optional"] = True
+                if element.dx or element.dy:
+                    entry["dx"] = int(element.dx)
+                    entry["dy"] = int(element.dy)
                 entries.append(entry)
             page_data: dict = {"elements": entries}
             if page.priority:
@@ -234,6 +245,8 @@ class UiMap:
             cols=int(raw["cols"]) if raw.get("cols") else None,
             note=raw.get("note"),
             optional=bool(raw.get("optional", False)),
+            dx=int(raw.get("dx", 0) or 0),
+            dy=int(raw.get("dy", 0) or 0),
         )
 
     # ---------------- 编辑辅助 ----------------
