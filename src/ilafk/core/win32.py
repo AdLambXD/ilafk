@@ -246,7 +246,9 @@ def process_image_path(pid: int) -> str:
 
 
 def foreground_window() -> int:
-    return int(_user32.GetForegroundWindow())
+    """前台窗口句柄；没有前台窗口（切换瞬间/锁屏）时返回 0，不能抛异常。"""
+    handle = _user32.GetForegroundWindow()
+    return int(handle) if handle else 0
 
 
 def set_foreground(hwnd: int) -> bool:

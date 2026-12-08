@@ -61,7 +61,7 @@ class UpgradeModule(Module):
         self.max_per_cycle = int(module_cfg.get("max_per_cycle", 1))
         self.ticker = Ticker(self.interval, jitter=0.4, backoff_max=600.0)
         self._clicks: list[float] = []
-        self._last_state = "未检查"
+        self._set_state("未检查")
         self._panel_open = False
 
     # ---------------- 主循环 ----------------
@@ -81,11 +81,11 @@ class UpgradeModule(Module):
     def _step(self) -> bool:
         window = self.ctx.window()
         if window is None:
-            self._last_state = "找不到游戏窗口"
+            self._set_state("找不到游戏窗口")
             return False
         frame = self.ctx.capturer.grab(window)
         if frame is None:
-            self._last_state = "抓帧失败"
+            self._set_state("抓帧失败")
             return False
 
         # 面板优先：面板开着时底下的页面依然可见，不能只靠页面识别
@@ -101,10 +101,10 @@ class UpgradeModule(Module):
 
         kind = self.ctx.pages.detect(frame, None).kind
         if kind is PageKind.GALAXY_LIST:
-            self._last_state = "客户端停在选服界面（星系列表），需要人工登录"
+            self._set_state("客户端停在选服界面（星系列表），需要人工登录")
             self.note_error("在选服界面：自动升本暂停，等人处理")
             return False
-        self._last_state = f"当前页面「{kind.value}」，不认识（只等不动）"
+        self._set_state(f"当前页面「{kind.value}」，不认识（只等不动）")
         return False
 
     # ---------------- 页面判断 ----------------
@@ -122,7 +122,7 @@ class UpgradeModule(Module):
     def _enter_build_page(self, window) -> bool:
         """基地主界面 → 点底部「基地建设」页签。"""
         if self.dry_run:
-            self._last_state = "在基地主界面（dry-run 不点页签）"
+            self._set_state("在基地主界面（dry-run 不点页签）")
             self.log.info("[dry-run] 本该点底部「基地建设」页签")
             return False
         center = self.region_center("btn_base_tab", *window.size)
@@ -133,10 +133,10 @@ class UpgradeModule(Module):
         time.sleep(1.6)
         frame = self.ctx.capturer.grab(window)
         if frame is not None and self._matches(frame, TMPL_ONEKEY, "btn_onekey", ONEKEY_THRESHOLD):
-            self._last_state = "已进入基地建设页"
+            self._set_state("已进入基地建设页")
             self.log.info("已从基地主界面进入基地建设页")
             return True
-        self._last_state = "点了「基地建设」页签但没进去，等下一轮"
+        self._set_state("点了「基地建设」页签但没进去，等下一轮")
         return False
 
     # ---------------- 开面板 + 提交 ----------------
@@ -145,7 +145,7 @@ class UpgradeModule(Module):
         for _ in range(max(1, self.max_per_cycle)):
             if not self._try_open(window):
                 if submitted == 0:
-                    self._last_state = "一键升级点不开：建造队列已满（或没有可升级项），等下一轮"
+                    self._set_state("一键升级点不开：建造队列已满（或没有可升级项），等下一轮")
                 break
             panel = self.ctx.capturer.grab(window)
             if panel is None:
@@ -156,7 +156,7 @@ class UpgradeModule(Module):
             time.sleep(1.2)
 
         if submitted:
-            self._last_state = f"本轮已提交 {submitted} 次升级"
+            self._set_state(f"本轮已提交 {submitted} 次升级")
             self.ctx.safety.mark_progress()
             return True
         return False
@@ -165,7 +165,7 @@ class UpgradeModule(Module):
         """点「一键升级」并确认面板真的开了；打不开就是"现在没事可做"。"""
         if self.dry_run:
             self.log.info("[dry-run] 在基地建设页，本该点「一键升级」")
-            self._last_state = "基地建设页，一键升级可点（dry-run 不点）"
+            self._set_state("基地建设页，一键升级可点（dry-run 不点）")
             return False
         center = self.region_center("btn_onekey", *window.size)
         if center is None:
@@ -187,7 +187,7 @@ class UpgradeModule(Module):
         if not self._base_first_checked(frame):
             center = self.region_center("chk_base_first", frame.width, frame.height)
             if center is None or self.dry_run:
-                self._last_state = "面板已开，但没勾「基地升级优先」"
+                self._set_state("面板已开，但没勾「基地升级优先」")
                 return False
             self.ctx.input.click(*center)
             time.sleep(0.5)
@@ -195,17 +195,17 @@ class UpgradeModule(Module):
 
         ratio = self._orange_ratio(frame)
         if ratio < 0.05:
-            self._last_state = f"升级按钮灰了（橙色 {ratio:.0%}），队列满或资源不足"
+            self._set_state(f"升级按钮灰了（橙色 {ratio:.0%}），队列满或资源不足")
             self._close_panel()
             return False
 
         if not self._rate_ok():
-            self._last_state = "已达每小时上限，关面板等下一轮"
+            self._set_state("已达每小时上限，关面板等下一轮")
             self._close_panel()
             return False
 
         if self.dry_run:
-            self._last_state = f"面板可升级（橙色 {ratio:.0%}），dry-run 不点"
+            self._set_state(f"面板可升级（橙色 {ratio:.0%}），dry-run 不点")
             self._close_panel()
             return False
 
@@ -221,7 +221,7 @@ class UpgradeModule(Module):
         if after is not None and self._panel_visible(after):
             # 面板还开着：要么还有队列位，要么这一下没生效，都先关掉
             if self._orange_ratio(after) < 0.05:
-                self._last_state = "点击后升级按钮变灰：队列已满"
+                self._set_state("点击后升级按钮变灰：队列已满")
                 self._close_panel()
                 return False
             self._close_panel()
@@ -276,6 +276,13 @@ class UpgradeModule(Module):
         cutoff = time.time() - 3600
         self._clicks = [t for t in self._clicks if t > cutoff]
         return len(self._clicks) < self.max_per_hour
+
+    # ---------------- 状态 ----------------
+    def _set_state(self, text: str) -> None:
+        """状态变化时写一条日志，方便无人值守时回看发生了什么。"""
+        if text != self._last_state:
+            self.log.info(text)
+        self._last_state = text
 
     def status(self) -> str:
         mode = "dry-run" if self.dry_run else "执行"
