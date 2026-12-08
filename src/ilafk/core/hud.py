@@ -1,4 +1,11 @@
-"""置顶穿透 HUD：显示模块状态、倒计时、识别框。"""
+"""置顶状态面板（HUD）。
+
+设计取舍：不做全屏透明覆盖层。
+  - Tk 的全屏透明层要靠 WS_EX_LAYERED + 色彩键，一动样式就会变成看不见或黑块，
+    实测非常脆；而且全屏覆盖会吃掉游戏点击（除非穿透属性正好生效）。
+  - 所以 HUD 就是一个左上角的小面板：不透明、固定大小、置顶、不抢焦点。
+识别框这类"要画在游戏画面上"的东西，直接用带标注的 PNG（reports/*.png）看。
+"""
 
 from __future__ import annotations
 
@@ -10,17 +17,30 @@ from . import win32
 
 log = logging.getLogger(__name__)
 
-TRANSPARENT = "#010203"
+BG = "#0f1317"
+FG = "#d7e3ee"
+FG_DIM = "#8a97a3"
+ACCENT = "#ffb020"
+WARN = "#ff6b6b"
+OK = "#39d353"
+
+WIDTH = 760
+PAD = 10
+TITLE_H = 22
+LINE_H = 21
+MAX_LINES = 9
 
 
 class Hud:
+    """左上角状态面板。F10 显示/隐藏。"""
+
     def __init__(self) -> None:
         self.root: tk.Tk | None = None
         self.canvas: tk.Canvas | None = None
         self.visible = True
         self._status: list[str] = []
-        self._boxes: list[tuple[int, int, int, int, str]] = []
         self._last_draw = 0.0
+        self._last_text = ""
         self._ready = False
 
     # ---------------- 生命周期 ----------------
@@ -33,98 +53,108 @@ class Hud:
         root.title("ilafk-hud")
         root.overrideredirect(True)
         root.attributes("-topmost", True)
-        try:
-            root.attributes("-transparentcolor", TRANSPARENT)
-        except Exception:
-            pass
-        vx, vy, vw, vh = win32.virtual_screen()
-        root.geometry(f"{vw}x{vh}+{vx}+{vy}")
-        root.configure(bg=TRANSPARENT)
-        canvas = tk.Canvas(root, bg=TRANSPARENT, highlightthickness=0, bd=0)
-        canvas.pack(fill="both", expand=True)
+        root.configure(bg=BG)
+        height = PAD * 2 + TITLE_H + LINE_H * 4
+        canvas = tk.Canvas(root, bg=BG, highlightthickness=0, bd=0, width=WIDTH, height=height)
+        canvas.pack()
         self.root = root
         self.canvas = canvas
-        self._apply_click_through()
+        root.geometry(f"{WIDTH}x{height}+16+16")
+        root.update_idletasks()
+        self._make_overlay(height)
         self._ready = True
         log.info("HUD 已启动")
         return True
 
-    def _apply_click_through(self) -> None:
+    def _make_overlay(self, height: int) -> None:
+        """置顶 + 不抢焦点。只 OR，不清 LAYERED（那是 Tk 自己的透明实现）。"""
         if self.root is None:
             return
         try:
-            hwnd = int(self.root.winfo_id())
+            child = int(self.root.winfo_id())
+            hwnd = int(win32._user32.GetParent(child)) or child
             ex = win32.get_window_long(hwnd, win32.GWL_EXSTYLE)
-            ex |= win32.WS_EX_LAYERED | win32.WS_EX_TRANSPARENT | win32.WS_EX_NOACTIVATE
-            ex |= win32.WS_EX_TOOLWINDOW | win32.WS_EX_TOPMOST
+            ex |= win32.WS_EX_NOACTIVATE | win32.WS_EX_TOOLWINDOW | win32.WS_EX_TOPMOST
             win32.set_window_long(hwnd, win32.GWL_EXSTYLE, ex)
         except Exception as exc:  # pragma: no cover
-            log.debug("HUD 穿透样式设置失败: %s", exc)
+            log.debug("HUD 样式设置失败: %s", exc)
 
     # ---------------- 更新 ----------------
     def set_status(self, lines: list[str]) -> None:
-        self._status = lines
-
-    def set_boxes(self, boxes: list[tuple[int, int, int, int, str]]) -> None:
-        self._boxes = boxes
+        self._status = list(lines)
 
     def toggle(self) -> bool:
         self.visible = not self.visible
+        if self.root is not None:
+            try:
+                if self.visible:
+                    self.root.deiconify()
+                    self.root.attributes("-topmost", True)
+                else:
+                    self.root.withdraw()
+            except Exception:  # pragma: no cover
+                pass
+        self._last_text = ""
         self.pump(force=True)
         return self.visible
 
     def pump(self, force: bool = False) -> None:
         if not self._ready or self.root is None or self.canvas is None:
             return
+        text = "\n".join(self._status)
         now = time.monotonic()
-        if not force and now - self._last_draw < 0.25:
-            self.root.update_idletasks()
-            self.root.update()
+        if not force and text == self._last_text and now - self._last_draw < 0.5:
             return
+        self._last_text = text
         self._last_draw = now
-        canvas = self.canvas
-        canvas.delete("all")
         if self.visible:
             self._draw_status()
-            self._draw_boxes()
-        self.root.update_idletasks()
-        self.root.update()
+        try:
+            self.root.update_idletasks()
+            self.root.update()
+        except Exception:  # pragma: no cover
+            pass
 
+    # ---------------- 绘制 ----------------
     def _draw_status(self) -> None:
-        assert self.canvas is not None
-        x, y = 24, 24
-        pad = 10
-        line_h = 20
-        width = 460
-        height = pad * 2 + line_h * max(1, len(self._status))
-        self.canvas.create_rectangle(
-            x, y, x + width, y + height, fill="#101418", outline="#2f3a44", width=1
+        assert self.canvas is not None and self.root is not None
+        canvas = self.canvas
+        canvas.delete("all")
+
+        lines = self._status[:MAX_LINES] or ["ilafk 待机（F10 隐藏）"]
+        height = PAD * 2 + TITLE_H + LINE_H * len(lines)
+        canvas.configure(height=height)
+        self.root.geometry(f"{WIDTH}x{height}+16+16")
+
+        canvas.create_rectangle(0, 0, WIDTH - 1, height - 1, fill=BG, outline="#2a343d")
+        canvas.create_rectangle(0, 0, 4, height - 1, fill=ACCENT, outline=ACCENT)
+        canvas.create_text(
+            PAD + 4, PAD, anchor="nw", fill=ACCENT,
+            font=("Microsoft YaHei", 10, "bold"), text="星际猎人 AFK",
         )
-        if not self._status:
-            self.canvas.create_text(
-                x + pad, y + pad, anchor="nw", fill="#8a97a3", font=("Microsoft YaHei", 10),
-                text="ilafk 待机（F10 隐藏）",
-            )
-            return
-        for i, line in enumerate(self._status):
-            self.canvas.create_text(
-                x + pad,
-                y + pad + i * line_h,
+        for i, line in enumerate(lines):
+            canvas.create_text(
+                PAD + 4,
+                PAD + TITLE_H + i * LINE_H,
                 anchor="nw",
-                fill="#d7e3ee",
-                font=("Consolas", 10),
+                fill=self._color_of(line),
+                font=("Microsoft YaHei", 9),
                 text=line,
             )
 
-    def _draw_boxes(self) -> None:
-        assert self.canvas is not None
-        for x, y, w, h, label in self._boxes:
-            self.canvas.create_rectangle(x, y, x + w, y + h, outline="#39d353", width=2)
-            if label:
-                self.canvas.create_text(
-                    x + 4, max(12, y - 2), anchor="sw", fill="#39d353",
-                    font=("Consolas", 9), text=label,
-                )
+    @staticmethod
+    def _color_of(line: str) -> str:
+        if line.startswith("F6 "):  # 底部热键提示
+            return FG_DIM
+        if "已停止" in line or "紧急" in line:
+            return WARN
+        if "暂停" in line or "不认识" in line or "找不到" in line:
+            return ACCENT
+        if "dry-run" in line:
+            return FG_DIM
+        if "已启动" in line or "可点" in line:
+            return OK
+        return FG
 
     def close(self) -> None:
         self._ready = False

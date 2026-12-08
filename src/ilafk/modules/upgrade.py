@@ -141,6 +141,11 @@ class UpgradeModule(Module):
 
     # ---------------- 开面板 + 提交 ----------------
     def _submit_round(self, window) -> bool:
+        if self.dry_run:
+            self._set_state("基地建设页，一键升级可点（dry-run 不点）")
+            self.log.info("[dry-run] 本该点「一键升级」")
+            return False
+
         submitted = 0
         for _ in range(max(1, self.max_per_cycle)):
             if not self._try_open(window):
@@ -163,10 +168,6 @@ class UpgradeModule(Module):
 
     def _try_open(self, window) -> bool:
         """点「一键升级」并确认面板真的开了；打不开就是"现在没事可做"。"""
-        if self.dry_run:
-            self.log.info("[dry-run] 在基地建设页，本该点「一键升级」")
-            self._set_state("基地建设页，一键升级可点（dry-run 不点）")
-            return False
         center = self.region_center("btn_onekey", *window.size)
         if center is None:
             self.note_error("未校准 btn_onekey（先运行 uv run ilafk calibrate）")
@@ -280,7 +281,7 @@ class UpgradeModule(Module):
     # ---------------- 状态 ----------------
     def _set_state(self, text: str) -> None:
         """状态变化时写一条日志，方便无人值守时回看发生了什么。"""
-        if text != self._last_state:
+        if text != getattr(self, "_last_state", None):
             self.log.info(text)
         self._last_state = text
 
