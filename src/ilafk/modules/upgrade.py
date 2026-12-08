@@ -1,25 +1,29 @@
 """自动升本。
 
-真实界面（2560x1600 实测，2026-12-07；2026-12-08 补充两个子视图）：
+真实界面（2560x1600 实测，2026-12-07 ~ 12-08）：
 
     基地主界面（3D 基地 + 底部「基地建设」页签）
         └─ 点底部「基地建设」页签
-              ├─ 基地建设 · 全景视图（3D 基地 + 底部三条区域，能看到队列倒计时）
-              │      └─ 再点一次底部「基地建设」页签 → 展开建筑列表
-              └─ 基地建设 · 建筑列表（右上「一键升级」文字按钮）
-                     └─ 点「一键升级」→ 面板 → 橙色「升级」
+              ├─ 有「一键升级」的账号
+              │     右上「一键升级」→ 面板 → 橙色「升级」
+              │     （右上那个位置在全景视图里是分享，只有列表视图才是它）
+              └─ 没有「一键升级」的账号（本账号）
+                    底部「中央区 / 港区 / 工业区」建筑卡片
+                    └─ 点卡片 → 建筑详情
+                          ├─ 左侧橙色「升级 / 建造」→ 开始升一级（长计时）
+                          ├─ 底部橙色「强化」→ 把这一级的强化点满
+                          └─ 都没有（「等级达到上限」）→ 退出，换下一个
 
-关键教训：**右上那个位置在两个子视图里是两个不同的按钮**。
-全景视图里是分享/折叠，只有列表视图里才是「一键升级」。
-所以现在的流程是「先判断在哪个视图、队列占了几格，再决定动作」，
-不再靠"点了没反应"去猜。
+**升级 与 强化 的区别（2026-12-08 用户确认）**：
+    升级 = 真正升一级，花资源 + 长时间计时；
+    强化 = 只加属性，把当前这一级的进度填满。升级计时结束后，新等级要重新点满强化。
+    详情里两个按钮不会同时亮：能升级时强化按钮不出现，反之亦然。
 
 判定链全部以画面为依据，不读内存：
-    - 在哪个视图 = 模板匹配（一键升级 / 基地建设页签 / 左上标题）
+    - 在哪个视图 = 模板匹配（一键升级 / 区域卡片 / 详情面板 / 页签 / 标题）
     - 队列占几格 = 底部计数条 OCR（0/2、1/2、2/2）；读不到就是"未知"，绝不猜成空位
     - 能进面板吗 = 点完重新抓帧看面板标记
-    - 能不能点   = 橙色按钮像素占比（灰掉 = 队列满 / 资源不足）
-    - 勾没勾     = 勾选框里橙色方块占比
+    - 能点哪个   = 橙色按钮像素占比（升级 0.64 / 强化 0.65 可点，0~0.03 不可点）
 
 铁律：绝不按 Esc（会弹退出确认），绝不点「加速」「直播挂件」这类付费入口，
 认不出的页面只等不动。
@@ -54,7 +58,8 @@ R_COLLAPSE = "btn_collapse"
 R_QUEUE = "queue_counter"          # 底部队列计数（0/2、1/2、2/2），需真机标定
 R_DISTRICTS = "district_strip"     # 底部「中央区/港区/工业区」标题条
 R_CARDS = "card_area"              # 底部建筑卡片（名字 + 等级）
-R_ENHANCE = "btn_enhance"          # 建筑详情里底部的橙色「强化」
+R_LEVEL = "btn_level"              # 建筑详情左侧的橙色「升级 / 建造」
+R_ENHANCE = "btn_enhance"          # 建筑详情底部的橙色「强化」
 R_DETAIL_PANEL = "detail_panel"    # 建筑详情左侧信息面板（标题/等级/属性）
 
 DISTRICT_WORDS = ("中央区", "港区", "工业区")
@@ -62,6 +67,23 @@ DISTRICT_WORDS = ("中央区", "港区", "工业区")
 PANEL_THRESHOLD = 0.80
 ONEKEY_THRESHOLD = 0.85
 ANCHOR_THRESHOLD = 0.85
+
+# 建筑详情里两个橙色按钮的判定阈值（橙色像素占比）。
+# 实测：可点时长这样 —— 升级/建造 0.64，强化 0.65；不可点 0~0.03。
+LEVEL_RATIO_MIN = 0.15
+ENHANCE_RATIO_MIN = 0.15
+
+
+def detail_action(level_ratio: float, enhance_ratio: float) -> str:
+    """建筑详情里该点哪个按钮：level / enhance / none。
+
+    升级优先：升级按钮出现时，说明这一级的强化已经点满了。
+    """
+    if level_ratio >= LEVEL_RATIO_MIN:
+        return "level"
+    if enhance_ratio >= ENHANCE_RATIO_MIN:
+        return "enhance"
+    return "none"
 
 
 class View(StrEnum):
@@ -84,7 +106,7 @@ class Step(StrEnum):
     EXPAND_LIST = "展开建筑列表"
     COLLAPSE = "收起回全景"
     OPEN_BUILDING = "点建筑卡片"
-    ENHANCE = "点强化"
+    DETAIL_ACTION = "处理建筑详情"
     LEAVE_DETAIL = "退出建筑详情"
     WAIT_FULL = "队列满，等"
     WAIT_NO_ONEKEY = "本账号没有一键升级，不动"
@@ -206,7 +228,7 @@ def decide(view: View, queue: tuple[int, int] | None, *, enhance: bool = True) -
         # 点下去会进建筑详情，绝不能当成「展开列表」的页签。
         return Step.OPEN_BUILDING if enhance else Step.WAIT_NO_ONEKEY
     if view is View.DETAIL:
-        return Step.ENHANCE if enhance else Step.LEAVE_DETAIL
+        return Step.DETAIL_ACTION if enhance else Step.LEAVE_DETAIL
     if view is View.BASE_3D:
         return Step.WAIT_FULL if full else Step.EXPAND_LIST
     if view is View.BASE_MAIN:
@@ -257,6 +279,9 @@ class UpgradeModule(Module):
         self._idle_streak = 0
         self._last_card: str | None = None
         self._enhance_count = 0
+        self._level_count = 0
+        # 点完升级后的建造要跑很久，这段时间先去干别的
+        self.level_wait_s = float(strategy.get("level_wait_s", 600))
 
         self.ticker = Ticker(self.interval, jitter=0.35, backoff_factor=1.7, backoff_max=180.0)
         self._rng = random.Random()
@@ -378,8 +403,8 @@ class UpgradeModule(Module):
         if step is Step.OPEN_BUILDING:
             return self._open_building(window, frame)
 
-        if step is Step.ENHANCE:
-            return self._enhance_round(window, frame)
+        if step is Step.DETAIL_ACTION:
+            return self._detail_round(window, frame)
 
         if step is Step.LEAVE_DETAIL:
             self._leave_detail(window)
@@ -486,12 +511,13 @@ class UpgradeModule(Module):
 
     def _active_skip(self) -> set[str]:
         now = time.time()
-        self._skip = {name: ts for name, ts in self._skip.items() if now - ts < self.skip_ttl_s}
+        self._skip = {name: until for name, until in self._skip.items() if until > now}
         return set(self._skip)
 
-    def _skip_card(self, name: str) -> None:
+    def _skip_card(self, name: str, ttl: float | None = None) -> None:
+        """记下「这个建筑先别碰」，默认 1 小时；升级计时期间用更短的 TTL。"""
         if name:
-            self._skip[name] = time.time()
+            self._skip[name] = time.time() + float(self.skip_ttl_s if ttl is None else ttl)
 
     def _scan_cards(self, frame) -> list[Card]:
         """OCR 底部区域条，得到「名字 + 当前/满级 + 点击坐标」。"""
@@ -568,49 +594,81 @@ class UpgradeModule(Module):
         self._skip_card(card.name)
         return Outcome(hold_s=10.0)
 
-    def _enhance_available(self, frame) -> bool:
-        box = self.region_px(R_ENHANCE, frame.width, frame.height)
+    def _orange(self, region_name: str, frame) -> float:
+        box = self.region_px(region_name, frame.width, frame.height)
         if box is None:
-            return False
+            return 0.0
         x1, y1, x2, y2 = box
-        return self._ratio(frame.image[y1:y2, x1:x2]) >= 0.05
+        return self._ratio(frame.image[y1:y2, x1:x2])
 
-    def _enhance_round(self, window, frame) -> Outcome:
-        if self.dry_run:
-            self._set_state("建筑详情，强化可点（dry-run 不点）")
-            return Outcome()
-        clicks = 0
-        for _ in range(max(1, self.enhance_max_per_cycle)):
-            if not self._enhance_available(frame):
-                break
-            center = self.region_center(R_ENHANCE, frame.width, frame.height)
+    def _detail_round(self, window, frame) -> Outcome:
+        """建筑详情里按优先级做事：能升级就先升级，否则把强化点满。"""
+        level_ratio = self._orange(R_LEVEL, frame)
+        enhance_ratio = self._orange(R_ENHANCE, frame)
+        action = detail_action(level_ratio, enhance_ratio)
+
+        if action == "level":
+            if self.dry_run:
+                self._set_state(
+                    f"「{self._last_card or '?'}」可以升级（橙色 {level_ratio:.0%}），dry-run 不点"
+                )
+                return Outcome()
+            center = self.region_center(R_LEVEL, frame.width, frame.height)
             if center is None:
-                self.note_error("未校准 btn_enhance")
-                break
+                self.note_error("未校准 btn_level")
+                return Outcome()
             self.ctx.input.click(*center)
-            clicks += 1
-            self._settle("enhance")
-            frame = self.ctx.capturer.grab(window) or frame
-        if clicks:
-            self._enhance_count += clicks
+            self._level_count += 1
             self._idle_streak = 0
-            self._set_state(f"已点「强化」{clicks} 次（本次运行累计 {self._enhance_count}）")
+            time.sleep(1.0)
+            self._set_state(f"已点「升级」：{self._last_card or '?'}（累计 {self._level_count} 次）")
+            # 升级是长计时：先退回列表去点别的建筑，这个建筑过 level_wait_s 再回来
+            self._skip_card(self._last_card or "", self.level_wait_s)
+            self._leave_detail(window)
             return Outcome(progress=True)
+
+        if action == "enhance":
+            if self.dry_run:
+                self._set_state(
+                    f"「{self._last_card or '?'}」可以强化（橙色 {enhance_ratio:.0%}），dry-run 不点"
+                )
+                return Outcome()
+            clicks = 0
+            for _ in range(max(1, self.enhance_max_per_cycle)):
+                if not self._orange(R_ENHANCE, frame):
+                    break
+                if detail_action(self._orange(R_LEVEL, frame), self._orange(R_ENHANCE, frame)) != "enhance":
+                    break
+                center = self.region_center(R_ENHANCE, frame.width, frame.height)
+                if center is None:
+                    self.note_error("未校准 btn_enhance")
+                    break
+                self.ctx.input.click(*center)
+                clicks += 1
+                self._settle("enhance")
+                frame = self.ctx.capturer.grab(window) or frame
+            if clicks:
+                self._enhance_count += clicks
+                self._idle_streak = 0
+                self._set_state(f"已点「强化」{clicks} 次（本次运行累计 {self._enhance_count}）")
+                return Outcome(progress=True)
+            return self._give_up_card(window)
+
         return self._give_up_card(window)
 
     def _give_up_card(self, window) -> Outcome:
         name = self._last_card or "?"
-        self._skip_card(name)
+        self._skip_card(name, self.level_wait_s)
         self._idle_streak += 1
         self._leave_detail(window)
         if self._idle_streak >= max(1, self.enhance_idle_buildings):
             self._idle_streak = 0
             self._set_state(
-                f"连续 {self.enhance_idle_buildings} 个建筑都强化不动（建造中/资源不足），"
+                f"连续 {self.enhance_idle_buildings} 个建筑都没有可点的按钮（升级中/满级/没资源），"
                 f"歇 {self.enhance_wait_s:.0f} 秒"
             )
             return Outcome(hold_s=self.enhance_wait_s)
-        self._set_state(f"「{name}」强化不动（建造中或资源不足），换下一个")
+        self._set_state(f"「{name}」现在没有可点的按钮（升级计时中/满级/没资源），换下一个")
         return Outcome(hold_s=8.0)
 
     def _leave_detail(self, window) -> bool:
@@ -841,7 +899,9 @@ class UpgradeModule(Module):
     def status(self) -> str:
         mode = "dry-run" if self.dry_run else "执行"
         left = max(0, self.max_per_hour - len(self._clicks))
-        extra = f"，强化 {self._enhance_count} 次" if self._enhance_count else ""
+        extra = ""
+        if self._level_count or self._enhance_count:
+            extra = f"，升级 {self._level_count} 次 / 强化 {self._enhance_count} 次"
         return (
             f"升本[{mode}/{self._queue_text()}]: {self._last_state}"
             f" | 下次 {self.ticker.next_in():.0f}s，本小时还剩 {left}/{self.max_per_hour}{extra}"

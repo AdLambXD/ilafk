@@ -14,6 +14,7 @@ from ilafk.modules.upgrade import (
     View,
     choose_card,
     decide,
+    detail_action,
     parse_queue_text,
     queue_is_full,
 )
@@ -62,7 +63,7 @@ def test_queue_is_full_is_tri_state():
         (View.LIST_NO_ONEKEY, (1, 2), Step.OPEN_BUILDING),
         (View.LIST_NO_ONEKEY, None, Step.OPEN_BUILDING),
         # 建筑详情：点强化
-        (View.DETAIL, None, Step.ENHANCE),
+        (View.DETAIL, None, Step.DETAIL_ACTION),
         # 全景：满就等，不满就展开列表
         (View.BASE_3D, (2, 2), Step.WAIT_FULL),
         (View.BASE_3D, (1, 2), Step.EXPAND_LIST),
@@ -132,3 +133,17 @@ def test_choose_card_order_skip_locked_targets():
         )
         is None
     )
+
+
+@pytest.mark.parametrize(
+    ("level_ratio", "enhance_ratio", "expected"),
+    [
+        (0.66, 0.00, "level"),      # 可升级
+        (0.64, 0.65, "level"),      # 两个都能点：先升级
+        (0.02, 0.65, "enhance"),    # 只能强化
+        (0.00, 0.03, "none"),       # 已满级「等级达到上限」
+        (0.00, 0.00, "none"),       # 建造计时中
+    ],
+)
+def test_detail_action_priority(level_ratio, enhance_ratio, expected):
+    assert detail_action(level_ratio, enhance_ratio) == expected
