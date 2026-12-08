@@ -1,0 +1,21 @@
+# 自动升本护栏与策略
+
+[module]
+# true = 启动后自动开始跑（F6 可开关）
+enabled = false
+# 检查间隔（秒），实际会加随机抖动；队列满时指数退避到 30 分钟
+interval_s = 90
+# 只读模式：只识别和打印，不点击
+dry_run = false
+# 每小时最多点几次升级
+max_upgrades_per_hour = 6
+# 每轮最多提交几次（基地两个建造队列位）
+max_per_cycle = 2
+
+[guard]
+# 绝不点任何付费/加速入口（app.toml 里还有坐标黑名单兜底）
+never_click_money = true
+
+[upgrades]
+# 保护名单：模糊匹配，永不自动升级
+locked_buildings = []

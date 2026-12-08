@@ -1,0 +1,25 @@
+# 键盘增强：游戏操作映射成单键宏
+# 坐标是归一化的（0~1，相对游戏客户区），换分辨率不用改
+# 动作支持：click / move / drag / key / hotkey / wheel / wait
+#
+# 重要：必须带 Ctrl+Alt 修饰键。
+# 裸字母热键会全局劫持键盘（q 会吃掉你在任何软件里打的 q），
+# 而且游戏焦点不在时不该动作——app 里还有前台校验兜底。
+
+[macros."回基地"]
+hotkey = "ctrl+alt+1"
+steps = [
+  { action = "click", x = 0.50, y = 0.965, wait = 0.8 },
+]
+
+[macros."星图"]
+hotkey = "ctrl+alt+2"
+steps = [
+  { action = "click", x = 0.50, y = 0.985, wait = 0.8 },
+]
+
+[macros."舰队"]
+hotkey = "ctrl+alt+3"
+steps = [
+  { action = "click", x = 0.36, y = 0.985, wait = 0.6 },
+]

@@ -1,0 +1,27 @@
+# 界面识别规则
+#
+# 判定 = templates 全部命中（模板分 ≥ threshold）
+# 模板在 assets/templates/*.png
+#
+# 用模板而不是 OCR 判断页面：模板匹配 17~180ms，OCR 要 1.3s+。
+# TOML 的裸键不能写中文，带中文的分段必须加引号。
+
+[pages."星系列表"]
+# 「拉格朗日银河」标题：客户端重启/掉线后回到这个界面，只能人工选服
+templates = ["anchor_galaxy_title"]
+threshold = 0.90
+
+[pages."基地主界面"]
+# 底部中间的「基地建设」页签：只在 3D 基地主界面出现
+templates = ["anchor_base_tab"]
+threshold = 0.85
+
+[pages."基地建设"]
+# 左上角「基地建设」标题条：这个页面独有
+templates = ["anchor_base_title"]
+threshold = 0.80
+
+[pages."一键升级面板"]
+# 面板底部「基地升级优先」文字，只在面板出现
+templates = ["anchor_base_first"]
+threshold = 0.80

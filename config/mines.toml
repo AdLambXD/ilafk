@@ -1,0 +1,28 @@
+# 区域矿点扫描
+# 只读：全程不点击游戏，只输出清单
+
+[scan]
+# 每格平移距离（像素），实际按 1-overlap 计算
+grid_step_px = 700
+# 相邻截图重叠率，用于拼接对齐
+overlap = 0.35
+# 单次扫描最多抓多少格（防跑飞）
+max_tiles = 40
+# 每格之间的等待（秒），等地图滑动惯性停下
+settle_s = 1.2
+# 要求用户先固定缩放（不同缩放下图标尺寸不同）
+require_zoom_lock = true
+
+[filter]
+# 只报告 >= 该等级的矿点
+min_level = 4
+# 关注的资源类型
+types = ["金属", "晶体", "重氢"]
+# 打分权重：等级 × 类型权重
+weights = { "金属" = 1.0, "晶体" = 0.9, "重氢" = 1.2 }
+
+[output]
+dir = "reports"
+# 拼接大图与带编号标注图
+save_mosaic = true
+save_annotated = true

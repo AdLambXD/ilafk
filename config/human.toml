@@ -1,0 +1,51 @@
+# 鼠标/键盘拟人参数
+# 帧率无关：数值全部是物理量（像素、毫秒）
+
+[active]
+profile = "normal"
+
+# 安全档：慢、弯、停顿多
+[profiles.cautious]
+speed = 0.75
+bezier_bow = [0.15, 0.45]
+tremor_px = 1.0
+tremor_hz = 9.0
+overshoot_prob = 0.18
+overshoot_px = [2, 8]
+click_hold_ms = [80, 170]
+reaction_ms = [260, 560]
+pause_prob = 0.22
+micro_move_s = [15, 60]
+fatigue_per_hour = 0.10
+
+# 默认档
+[profiles.normal]
+speed = 1.0
+bezier_bow = [0.10, 0.40]
+tremor_px = 0.8
+tremor_hz = 9.0
+overshoot_prob = 0.12
+overshoot_px = [2, 6]
+click_hold_ms = [60, 140]
+reaction_ms = [180, 420]
+pause_prob = 0.15
+micro_move_s = [20, 90]
+fatigue_per_hour = 0.08
+
+# 激进档：快、直、停顿少（轨迹特征更明显）
+[profiles.aggressive]
+speed = 1.35
+bezier_bow = [0.05, 0.20]
+tremor_px = 0.5
+tremor_hz = 10.0
+overshoot_prob = 0.06
+overshoot_px = [1, 4]
+click_hold_ms = [40, 90]
+reaction_ms = [120, 260]
+pause_prob = 0.08
+micro_move_s = [30, 120]
+fatigue_per_hour = 0.05
+
+# 由 tools/fit_human.py 用你自己的鼠标数据拟合后写入
+[fitted]
+enabled = false

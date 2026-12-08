@@ -1,0 +1,24 @@
+# 速本方案：多套配置，运行时切换
+# active 为空 = 不启用方案，只用游戏自带「一键升级」
+# 注意：TOML 的裸键不能写中文，所以方案名要加引号
+
+active = ""
+
+[profiles."速本"]
+note = "冲本路线"
+# true = 清单没命中就不补位（严格）；false = 回退默认逻辑
+strict = false
+locked_buildings = []
+
+[[profiles."速本".build_order]]
+name = "平台指挥中心"
+target_level = 8
+
+[[profiles."速本".build_order]]
+name = "资源港口"
+target_level = 10
+
+[profiles."均衡"]
+note = "均衡发展"
+strict = false
+locked_buildings = []

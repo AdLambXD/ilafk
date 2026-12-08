@@ -1,0 +1,41 @@
+# 全局运行配置
+
+[window]
+# 按进程名找窗口（不依赖标题，标题语言可能变）
+process = "infinite_lagrange_cn.exe"
+# 窗口标题，仅作日志/兜底
+title = "星际猎人"
+# 动作前是否强制把游戏切到前台
+activate_before_action = true
+
+[capture]
+# 按顺序尝试：printwindow 后台可用 / mss 仅前台 / dxgi 需装 dxcam
+backends = ["printwindow", "dxgi", "mss"]
+# 后台抓帧的目标帧率（分析用，不需要高）
+background_fps = 5
+
+[performance]
+# eco / balanced / turbo，控制 OCR 线程数与循环间歇
+mode = "eco"
+ocr_threads = 2
+
+[log]
+level = "INFO"
+dir = "logs"
+keep_days = 7
+
+[safety]
+# 动作前必须游戏在前台
+require_foreground = true
+# 检测到真人输入后，多少毫秒内不再执行动作
+user_idle_grace_ms = 700
+# 连续多少秒没有任何进展就退避（熔断）
+stall_timeout_s = 300
+# 允许按 Esc 吗？永远别开：游戏里 Esc 会弹退出确认
+allow_escape = false
+
+# 绝对禁止点击的区域（归一化，相对客户区）
+# 加速按钮会消耗真实货币，直播挂件点了会出问题
+[[safety.forbidden]]
+name = "基地扩建-加速"
+box = [0.42, 0.72, 0.58, 0.80]
