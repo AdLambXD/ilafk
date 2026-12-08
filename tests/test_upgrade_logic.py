@@ -55,6 +55,10 @@ def test_queue_is_full_is_tri_state():
         (View.BUILD_LIST, (1, 2), Step.OPEN_PANEL),
         (View.BUILD_LIST, (0, 2), Step.OPEN_PANEL),
         (View.BUILD_LIST, None, Step.OPEN_PANEL),
+        # 只有区域建筑卡片（本账号没有一键升级）：底部坐标是卡片，永远不点
+        (View.LIST_NO_ONEKEY, (2, 2), Step.WAIT_NO_ONEKEY),
+        (View.LIST_NO_ONEKEY, (1, 2), Step.WAIT_NO_ONEKEY),
+        (View.LIST_NO_ONEKEY, None, Step.WAIT_NO_ONEKEY),
         # 全景：满就等，不满就展开列表
         (View.BASE_3D, (2, 2), Step.WAIT_FULL),
         (View.BASE_3D, (1, 2), Step.EXPAND_LIST),

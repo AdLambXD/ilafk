@@ -49,6 +49,7 @@ R_ONEKEY = "btn_onekey"
 R_TAB = "btn_base_tab"
 R_COLLAPSE = "btn_collapse"
 R_QUEUE = "queue_counter"          # 底部队列计数（0/2、1/2、2/2），需真机标定
+R_DISTRICTS = "district_strip"     # 底部「中央区/港区/工业区」标题条
 
 PANEL_THRESHOLD = 0.80
 ONEKEY_THRESHOLD = 0.85
@@ -58,9 +59,10 @@ class View(StrEnum):
     """基地建设页面的子视图。"""
 
     PANEL = "面板"
-    BUILD_LIST = "建筑列表"   # 右上「一键升级」
-    BASE_3D = "基地全景"      # 3D 基地 + 底部区域条，显示队列倒计时
-    BASE_MAIN = "基地主界面"  # 只有底部页签
+    BUILD_LIST = "建筑列表"        # 右上「一键升级」
+    LIST_NO_ONEKEY = "建筑列表(无一键升级)"  # 只有底部区域卡片：本账号的布局
+    BASE_3D = "基地全景"           # 3D 基地 + 底部区域条，显示队列倒计时
+    BASE_MAIN = "基地主界面"       # 只有底部页签
     OTHER = "其它"
 
 
@@ -72,6 +74,7 @@ class Step(StrEnum):
     EXPAND_LIST = "展开建筑列表"
     COLLAPSE = "收起回全景"
     WAIT_FULL = "队列满，等"
+    WAIT_NO_ONEKEY = "本账号没有一键升级，不动"
     WAIT = "等"
 
 
@@ -107,6 +110,10 @@ def decide(view: View, queue: tuple[int, int] | None) -> Step:
         return Step.HANDLE_PANEL
     if view is View.BUILD_LIST:
         return Step.COLLAPSE if full else Step.OPEN_PANEL
+    if view is View.LIST_NO_ONEKEY:
+        # 只有「区域建筑卡片」的布局：底部那个坐标是建筑卡片，
+        # 点下去会进建筑详情，绝不能当成「展开列表」的页签。
+        return Step.WAIT_NO_ONEKEY
     if view is View.BASE_3D:
         return Step.WAIT_FULL if full else Step.EXPAND_LIST
     if view is View.BASE_MAIN:
@@ -215,11 +222,30 @@ class UpgradeModule(Module):
             return View.BUILD_LIST, PageKind.BASE_BUILD
         kind = self.ctx.pages.detect(frame).kind
         if kind is PageKind.BASE_BUILD:
-            # 有「基地建设」标题但没有「一键升级」→ 全景视图
+            # 已经是基地建设页但没有「一键升级」：
+            # 如果底部是「中央区/港区/工业区」建筑卡片，说明这是没有一键升级的账号，
+            # 底部那个坐标是卡片不是页签——绝不能点。
+            if self._bottom_cards_visible(frame):
+                return View.LIST_NO_ONEKEY, kind
             return View.BASE_3D, kind
         if kind is PageKind.BASE_MAIN:
             return View.BASE_MAIN, kind
         return View.OTHER, kind
+
+    def _bottom_cards_visible(self, frame) -> bool:
+        """底部是不是「中央区 / 港区 / 工业区」建筑卡片条。"""
+        box = self.region_px(R_DISTRICTS, frame.width, frame.height)
+        if box is None:
+            return False
+        x1, y1, x2, y2 = box
+        roi = frame.image[y1:y2, x1:x2]
+        if roi.size == 0:
+            return False
+        import cv2
+
+        big = cv2.resize(roi, None, fx=1.6, fy=1.6, interpolation=cv2.INTER_CUBIC)
+        joined = "".join(item.text for item in self.ctx.ocr.read(big, min_score=0.5))
+        return any(key in joined for key in ("中央区", "港区", "工业区"))
 
     # ---------------- 执行 ----------------
     def _run_step(self, step: Step, window, frame) -> Outcome:
@@ -227,6 +253,13 @@ class UpgradeModule(Module):
             wait = self.wait_full_s * self._rng.uniform(0.85, 1.15)
             self._set_state(f"建造队列已满（{self._queue_text()}），{wait:.0f} 秒后再看")
             return Outcome(hold_s=wait)
+
+        if step is Step.WAIT_NO_ONEKEY:
+            # 这个账号没有「一键升级」：底部是建筑卡片，不是页签。
+            # 逐建筑强化的流程还没实现，先明确报出来并按长间隔待命，绝不乱点。
+            self._set_state("本账号没有「一键升级」：底部是建筑卡片，逐建筑升级尚未接入，先不动")
+            self.note_error("没有「一键升级」的账号：自动升本暂不支持，需要走逐建筑升级")
+            return Outcome(hold_s=600.0)
 
         if step is Step.EXPAND_LIST:
             return Outcome(progress=self._expand_list(window))
