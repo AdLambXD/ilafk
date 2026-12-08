@@ -1,6 +1,6 @@
-from ilafk.core.geometry import Box, norm_to_px, px_to_norm
-
 import pytest
+
+from ilafk.core.geometry import Box, norm_to_px, px_to_norm
 
 
 def test_box_roundtrip():

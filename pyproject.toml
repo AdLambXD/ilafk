@@ -15,8 +15,8 @@ dependencies = [
     "dxcam>=0.0.5",
 ]
 
-[project.optional-dependencies]
-dev = ["pytest>=8.0"]
+[dependency-groups]
+dev = ["pytest>=8.0", "ruff>=0.6"]
 
 [project.scripts]
 ilafk = "ilafk.__main__:main"
@@ -31,6 +31,18 @@ packages = ["src/ilafk"]
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+# 这个项目天生到处 try/except：游戏界面随时会变，宁可吞异常也不能让主循环挂掉
+# RUF001/2/3：中文全角标点不是"歧义字符"，别管
+# RUF046：坐标/尺寸处显式 int() 是刻意写清楚的
+# SIM105：try/except/pass 比 contextlib.suppress 更容易一眼看出吞了什么
+ignore = ["BLE001", "S110", "RUF001", "RUF002", "RUF003", "RUF046", "SIM105"]
 
 # 国内网络：优先走清华镜像（失败可换 aliyun）
 [[tool.uv.index]]

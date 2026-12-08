@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import math
 import sys
@@ -90,7 +91,7 @@ def fit() -> dict:
                 down_ts = None
         # 动作间隔
         stamps = [e["t"] for e in events if e["k"] in ("mouse-left-down", "mouse-wheel", "key-down")]
-        action_gaps.extend(b - a for a, b in zip(stamps, stamps[1:]) if 0 < b - a < 3.0)
+        action_gaps.extend(b - a for a, b in itertools.pairwise(stamps) if 0 < b - a < 3.0)
 
     usable = []
     for seg in segments:
@@ -113,7 +114,7 @@ def fit() -> dict:
     mean_x = sum(xs) / n
     mean_y = sum(ys) / n
     var_x = sum((x - mean_x) ** 2 for x in xs)
-    b = sum((x - mean_x) * (y - mean_y) for x, y in zip(xs, ys)) / var_x if var_x > 1e-9 else 0.12
+    b = sum((x - mean_x) * (y - mean_y) for x, y in zip(xs, ys, strict=True)) / var_x if var_x > 1e-9 else 0.12
     a = mean_y - b * mean_x
     b = max(0.03, min(0.4, b))
     a = max(0.02, min(0.3, a))

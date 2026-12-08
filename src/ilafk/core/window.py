@@ -79,9 +79,13 @@ class WindowLocator:
 
     def find(self, force: bool = False) -> GameWindow | None:
         now = time.monotonic()
-        if not force and self._window is not None:
-            if win32.is_window_visible(self._window.hwnd) and not self._stale(now):
-                return self._window
+        if (
+            not force
+            and self._window is not None
+            and win32.is_window_visible(self._window.hwnd)
+            and not self._stale(now)
+        ):
+            return self._window
         if not force and now - self._last_scan < self.refresh_s:
             return self._window
         self._last_scan = now

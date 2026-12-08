@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import itertools
 import math
 import random
 import time
@@ -33,7 +34,7 @@ class HumanProfile:
     fatigue_per_hour: float = 0.08
 
     @classmethod
-    def from_dict(cls, name: str, data: dict) -> "HumanProfile":
+    def from_dict(cls, name: str, data: dict) -> HumanProfile:
         def pair(key, default):
             value = data.get(key, default)
             return (float(value[0]), float(value[1]))
@@ -73,7 +74,7 @@ class MovePlan:
         if len(self.points) < 2:
             return 0.0
         total = 0.0
-        for (x1, y1, _), (x2, y2, _) in zip(self.points, self.points[1:]):
+        for (x1, y1, _), (x2, y2, _) in itertools.pairwise(self.points):
             total += math.hypot(x2 - x1, y2 - y1)
         return total
 

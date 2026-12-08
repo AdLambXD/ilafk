@@ -7,8 +7,8 @@ import logging
 import os
 import re
 import threading
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Sequence
 
 import numpy as np
 
@@ -60,7 +60,13 @@ def parse_seconds(text: str) -> int | None:
         return int(m.group(1)) * 60 + int(m.group(2))
     total = 0
     found = False
-    for pattern, factor in ((r"(\d+)天", 86400), (r"(\d+)小时", 3600), (r"(\d+)时", 3600), (r"(\d+)分", 60), (r"(\d+)秒", 1)):
+    for pattern, factor in (
+        (r"(\d+)天", 86400),
+        (r"(\d+)小时", 3600),
+        (r"(\d+)时", 3600),
+        (r"(\d+)分", 60),
+        (r"(\d+)秒", 1),
+    ):
         m = re.search(pattern, compact)
         if m:
             total += int(m.group(1)) * factor
@@ -71,7 +77,7 @@ def parse_seconds(text: str) -> int | None:
 class OcrEngine:
     """懒加载 RapidOCR；引擎单例，线程安全。"""
 
-    _instance: "OcrEngine | None" = None
+    _instance: OcrEngine | None = None
     _lock = threading.Lock()
 
     def __init__(self, threads: int = 2) -> None:
@@ -82,7 +88,7 @@ class OcrEngine:
         self.enabled = True
 
     @classmethod
-    def instance(cls, threads: int = 2) -> "OcrEngine":
+    def instance(cls, threads: int = 2) -> OcrEngine:
         with cls._lock:
             if cls._instance is None:
                 cls._instance = cls(threads)

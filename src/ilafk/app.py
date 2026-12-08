@@ -138,7 +138,7 @@ class Application:
                 return
             try:
                 self._handle(action)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 log.exception("命令处理失败: %s", action)
 
     def _handle(self, action: str) -> None:
@@ -240,7 +240,7 @@ class Application:
                         module.tick()
                     except ActionBlocked as exc:
                         log.debug("动作被拦下: %s", exc)
-                    except Exception:  # noqa: BLE001
+                    except Exception:
                         log.exception("模块 %s 崩溃", module.id)
                         module.stop()
                 now = time.monotonic()

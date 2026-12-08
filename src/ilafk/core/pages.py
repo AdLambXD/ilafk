@@ -12,10 +12,8 @@ from __future__ import annotations
 import logging
 import tomllib
 from dataclasses import dataclass, field
-from enum import Enum
+from enum import StrEnum
 from pathlib import Path
-
-import numpy as np
 
 from .capture import Frame
 from .vision import Match, Template, TemplateCache, find_best
@@ -23,7 +21,7 @@ from .vision import Match, Template, TemplateCache, find_best
 log = logging.getLogger(__name__)
 
 
-class PageKind(str, Enum):
+class PageKind(StrEnum):
     UNKNOWN = "unknown"
     GALAXY_LIST = "星系列表"      # 客户端重启/掉线后的选服界面，必须人工处理
     STAR_MAP = "星图"

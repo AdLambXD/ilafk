@@ -1,6 +1,5 @@
-import math
 
-from ilafk.core.humanize import HumanProfile, Humanizer, min_jerk
+from ilafk.core.humanize import Humanizer, HumanProfile, min_jerk
 
 
 def test_min_jerk_endpoints():

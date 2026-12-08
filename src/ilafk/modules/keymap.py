@@ -30,7 +30,11 @@ class KeymapModule(Module):
         self.macros = dict(data.get("macros") or {})
 
     def bindings(self) -> dict[str, str]:
-        return {f"macro:{name}": str(cfg.get("hotkey", "")).strip() for name, cfg in self.macros.items() if cfg.get("hotkey")}
+        return {
+            f"macro:{name}": str(cfg.get("hotkey", "")).strip()
+            for name, cfg in self.macros.items()
+            if cfg.get("hotkey")
+        }
 
     def run_macro(self, name: str) -> bool:
         macro = self.macros.get(name)
@@ -46,7 +50,7 @@ class KeymapModule(Module):
             action = str(step.get("action", "click"))
             try:
                 self._run_step(action, step, width, height)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 self.log.warning("宏 %s 步骤失败: %s", name, exc)
                 return False
             wait = float(step.get("wait", 0.35))

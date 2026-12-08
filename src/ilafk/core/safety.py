@@ -6,6 +6,7 @@ import ctypes
 import logging
 import threading
 import time
+from typing import ClassVar
 
 from . import win32
 
@@ -33,7 +34,7 @@ class RealInputWatcher:
     POLL_S = 0.008
 
     # 值得逐帧看边沿的键（用于录制 + 判断真人在敲键盘）
-    KEY_VKS = [
+    KEY_VKS: ClassVar[list[int]] = [
         *range(0x30, 0x3A),                    # 0-9
         *range(0x41, 0x5B),                    # A-Z
         0x08, 0x09, 0x0D, 0x1B, 0x20,          # backspace tab enter esc space
@@ -120,17 +121,15 @@ class RealInputWatcher:
         # 2) 鼠标键
         for vk, name in self.MOUSE_VKS:
             down = win32.key_pressed(vk)
-            if down and not self._prev_buttons.get(vk):
-                if not injected:
-                    self.note_real(f"mouse-{name}-down", f"{pos[0]},{pos[1]}")
+            if down and not injected and not self._prev_buttons.get(vk):
+                self.note_real(f"mouse-{name}-down", f"{pos[0]},{pos[1]}")
             self._prev_buttons[vk] = down
 
         # 3) 键盘：只看按下边沿
         for vk in self.KEY_VKS:
             down = win32.key_pressed(vk)
-            if down and not self._prev_keys.get(vk):
-                if not injected:
-                    self.note_real("key-down", str(vk))
+            if down and not injected and not self._prev_keys.get(vk):
+                self.note_real("key-down", str(vk))
             self._prev_keys[vk] = down
 
         # 4) 兜底：系统空闲时间突然归零，说明有输入（可能是上面没覆盖的键）

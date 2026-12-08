@@ -70,7 +70,7 @@ class UpgradeModule(Module):
             return
         try:
             progress = self._step()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             self.note_error(f"升本异常: {exc}")
             self.ticker.reset(success=False)
             return

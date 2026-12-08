@@ -13,7 +13,6 @@ import json
 import sys
 import time
 from datetime import datetime
-from pathlib import Path
 
 from ..core.paths import DATA_DIR, ensure_dirs
 from ..core.safety import RealInputWatcher

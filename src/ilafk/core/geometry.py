@@ -27,11 +27,11 @@ class Box:
         return (self.x1 + self.x2) / 2.0, (self.y1 + self.y2) / 2.0
 
     @classmethod
-    def from_px(cls, x1: int, y1: int, x2: int, y2: int, width: int, height: int) -> "Box":
+    def from_px(cls, x1: int, y1: int, x2: int, y2: int, width: int, height: int) -> Box:
         return cls(x1 / width, y1 / height, x2 / width, y2 / height)
 
     @classmethod
-    def from_list(cls, values: list[float]) -> "Box":
+    def from_list(cls, values: list[float]) -> Box:
         if len(values) != 4:
             raise ValueError(f"Box 需要 4 个值，收到 {values!r}")
         return cls(*(float(v) for v in values))

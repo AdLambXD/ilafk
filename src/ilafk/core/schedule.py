@@ -9,7 +9,13 @@ import time
 class Ticker:
     """每个模块一个，避免固定节奏（固定节奏本身就容易被看出来）。"""
 
-    def __init__(self, interval_s: float, jitter: float = 0.35, backoff_factor: float = 1.7, backoff_max: float = 180.0) -> None:
+    def __init__(
+        self,
+        interval_s: float,
+        jitter: float = 0.35,
+        backoff_factor: float = 1.7,
+        backoff_max: float = 180.0,
+    ) -> None:
         self.base_interval = max(0.2, float(interval_s))
         self.jitter = jitter
         self.backoff_factor = backoff_factor

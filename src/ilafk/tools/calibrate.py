@@ -13,11 +13,9 @@
 from __future__ import annotations
 
 import sys
-import time
 import tkinter as tk
 from tkinter import messagebox
 
-import numpy as np
 import PIL.Image
 import PIL.ImageTk
 

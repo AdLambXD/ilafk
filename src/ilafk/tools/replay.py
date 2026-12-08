@@ -54,10 +54,7 @@ def main(argv: list[str] | None = None) -> int:
 
         regions = tomllib.load(fh)
 
-    if "--box" in argv:
-        names = [argv[argv.index("--box") + 1]]
-    else:
-        names = sorted(regions)
+    names = [argv[argv.index("--box") + 1]] if "--box" in argv else sorted(regions)
 
     print("\n区域坐标（归一化 -> 像素）：")
     for name in names:
@@ -98,7 +95,16 @@ def main(argv: list[str] | None = None) -> int:
             p1 = (int(x1 * frame.width), int(y1 * frame.height))
             p2 = (int(x2 * frame.width), int(y2 * frame.height))
             cv2.rectangle(canvas, p1, p2, (0, 255, 0), 2)
-            cv2.putText(canvas, name, (p1[0] + 3, max(14, p1[1] - 4)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 255, 0), 1, cv2.LINE_AA)
+            cv2.putText(
+                canvas,
+                name,
+                (p1[0] + 3, max(14, p1[1] - 4)),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.45,
+                (0, 255, 0),
+                1,
+                cv2.LINE_AA,
+            )
         out = f"{path.rsplit('.', 1)[0]}_annotated.png"
         save_png(out, canvas)
         print(f"\n标注图: {out}")

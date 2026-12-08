@@ -39,7 +39,7 @@ class Template:
         self.h, self.w = image.shape[:2]
 
     @classmethod
-    def load(cls, path: Path, threshold: float = 0.8) -> "Template":
+    def load(cls, path: Path, threshold: float = 0.8) -> Template:
         image = cv2.imdecode(np.fromfile(str(path), dtype=np.uint8), cv2.IMREAD_COLOR)
         if image is None:
             raise FileNotFoundError(f"模板读取失败: {path}")
@@ -104,7 +104,7 @@ def find_all(
             continue
         scores = cv2.matchTemplate(roi, tmpl, cv2.TM_CCOEFF_NORMED)
         ys, xs = np.where(scores >= threshold)
-        for y, x in zip(ys.tolist(), xs.tolist()):
+        for y, x in zip(ys.tolist(), xs.tolist(), strict=True):
             results.append(
                 Match(
                     name="",
