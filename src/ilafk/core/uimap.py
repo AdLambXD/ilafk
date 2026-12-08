@@ -58,6 +58,7 @@ class Element:
     rows: int | None = None
     cols: int | None = None
     note: str | None = None
+    optional: bool = False
 
     # ---------------- 坐标 ----------------
     def px(self, width: int, height: int) -> tuple[int, int, int, int]:
@@ -98,6 +99,8 @@ class Element:
 class PageMap:
     name: str
     elements: list[Element] = field(default_factory=list)
+    # 页面分数并列时用它分胜负：数字大的优先（比如「建筑详情」要压过「基地建设」）
+    priority: int = 0
 
     def of_type(self, *kinds: str) -> list[Element]:
         return [element for element in self.elements if element.type in kinds]
@@ -145,7 +148,7 @@ class UiMap:
             data = tomllib.load(fh)
         pages: dict[str, PageMap] = {}
         for page_name, page_data in (data.get("pages") or {}).items():
-            page = PageMap(name=str(page_name))
+            page = PageMap(name=str(page_name), priority=int(page_data.get("priority", 0) or 0))
             for raw in page_data.get("elements") or []:
                 try:
                     page.elements.append(self._element_from_dict(raw))
@@ -177,8 +180,13 @@ class UiMap:
                     entry["cols"] = int(element.cols)
                 if element.note:
                     entry["note"] = element.note
+                if element.optional:
+                    entry["optional"] = True
                 entries.append(entry)
-            data["pages"][page.name] = {"elements": entries}
+            page_data: dict = {"elements": entries}
+            if page.priority:
+                page_data["priority"] = int(page.priority)
+            data["pages"][page.name] = page_data
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.path.open("wb") as fh:
             tomli_w.dump(data, fh)
@@ -208,6 +216,7 @@ class UiMap:
             rows=int(raw["rows"]) if raw.get("rows") else None,
             cols=int(raw["cols"]) if raw.get("cols") else None,
             note=raw.get("note"),
+            optional=bool(raw.get("optional", False)),
         )
 
     # ---------------- 编辑辅助 ----------------
@@ -248,14 +257,22 @@ class UiMap:
                 score = self.match_element(image, anchor)
                 best = max(best, score)
             results.append((page, best))
-        results.sort(key=lambda item: item[1], reverse=True)
+        # 分数相同时按 priority 决胜负，避免「基地建设」和「建筑详情」同为 1.000 时选错
+        results.sort(key=lambda item: (item[1], item[0].priority), reverse=True)
         return results
 
     def detect(self, image) -> tuple[PageMap | None, float]:
-        for page, score in self.match_pages(image):
-            if score >= self.threshold:
-                return page, score
-        return None, 0.0
+        """命中阈值以上的页面里，先比 priority，再比分数。
+
+        为什么不是"分数最高优先"：建筑详情页上「基地建设」的标题依然可见，
+        两个页面的分数都接近 1.000（0.9997 vs 0.9994），分数差纯属噪声。
+        用 priority 表达"更具体的页面优先"才稳定。
+        """
+        qualified = [(page, score) for page, score in self.match_pages(image) if score >= self.threshold]
+        if not qualified:
+            return None, 0.0
+        qualified.sort(key=lambda item: (item[0].priority, item[1]), reverse=True)
+        return qualified[0]
 
     def match_element(self, image, element: Element) -> float:
         """锚点/状态图的模板匹配分；没有模板就是 0。"""

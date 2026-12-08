@@ -623,14 +623,19 @@ class CalibrationCenter:
         self.elem_name.set(element.name)
         self._refresh_tree()
         self.tree.selection_set(element.name)
+        size_hint = ""
         if element.needs_template:
             self._crop_template(element)
             self._update_score(element)
+            tpl_w, tpl_h = self._box_px_size(element)
+            if tpl_w < 40 or tpl_h < 20:
+                size_hint = f"（注意：只有 {tpl_w}×{tpl_h} 像素，太小了，建议重框）"
         self._redraw()
         self._autosave()
         self.name_entry.focus_set()
         self.status.set(
-            f"已添加 {TYPE_LABEL.get(kind, kind)}「{name}」——右侧可改类型/名字，改完点「保存元素」"
+            f"已添加 {TYPE_LABEL.get(kind, kind)}「{name}」{size_hint}"
+            "——右侧可改类型/名字，改完点「保存元素」"
         )
 
     def _autosave(self) -> None:
@@ -747,13 +752,25 @@ class CalibrationCenter:
             value = float(score)
         except ValueError:
             value = 0.0
+        width, height = self._box_px_size(self.selected)
+        problems = []
         if value and value < 0.95:
+            problems.append(f"匹配分只有 {value:.3f}，容易和别的界面混淆")
+        if width < 40 or height < 20:
+            problems.append(f"框只有 {width}×{height} 像素，太小了，容易误命中")
+        if problems:
             messagebox.showwarning(
-                "模板分数偏低",
-                f"这块匹配分只有 {value:.3f}，容易和别的界面混淆。\n"
-                "建议换一块更独特的区域（标题、图标、专用按钮）。",
+                "模板不够好",
+                "这块模板有问题：\n- " + "\n- ".join(problems)
+                + "\n\n建议框住完整的一个图标/标题/按钮，别只框一小条。",
             )
-        self.status.set(f"模板已重裁：{self.selected.template}（分数 {score}）")
+        self.status.set(f"模板已重裁：{self.selected.template}（{width}×{height}，分数 {score}）")
+
+    def _box_px_size(self, element: Element) -> tuple[int, int]:
+        if self.frame is None:
+            return (0, 0)
+        x0, y0, x1, y1 = element.px(self.frame.width, self.frame.height)
+        return (x1 - x0, y1 - y0)
 
     # ================= 保存 / 诊断 =================
     def save(self) -> None:
@@ -817,7 +834,10 @@ class CalibrationCenter:
             color = (80, 220, 120) if good else (60, 60, 240)
             if good:
                 ok_count += 1
-            mark = "OK " if good else "BAD"
+            elif element.optional:
+                # 可选元素（比如"下一等级"只在可升级时才有）不计失败
+                color = (160, 160, 160)
+            mark = "OK " if good else ("OPT" if element.optional else "BAD")
             lines.append(f"  {mark} {element.name:20s} {element.type:6s} {detail}")
             import cv2
 
@@ -828,10 +848,11 @@ class CalibrationCenter:
             )
         path = REPORT_DIR / f"calib_{_safe_name(page_name)}.png"
         save_png(path, image)
-        lines.append(f"\n{ok_count}/{len(page.elements)} 通过　标注图: {path}")
+        required = sum(1 for element in page.elements if not element.optional)
+        lines.append(f"\n{ok_count}/{required} 通过（可选元素不计入）　标注图: {path}")
         self.diag_text.delete("1.0", "end")
         self.diag_text.insert("1.0", "\n".join(lines))
-        self.status.set(f"验证完成：{ok_count}/{len(page.elements)} 通过")
+        self.status.set(f"验证完成：{ok_count}/{required} 通过")
 
     # ================= 自检 =================
     def _selftest(self) -> None:

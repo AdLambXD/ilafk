@@ -19,18 +19,6 @@ template = "anchor_galaxy_title"
 note = "左上「拉格朗日银河」标题"
 
 [[pages."星图".elements]]
-name = "anchor_map_tabs"
-type = "anchor"
-box = [
-    0.55,
-    0.9163,
-    0.6641,
-    0.9625,
-]
-template = "anchor_map_tabs"
-note = "底部「前往寻宝」雷达"
-
-[[pages."星图".elements]]
 name = "btn_base"
 type = "button"
 box = [
@@ -42,6 +30,18 @@ box = [
 to = "基地主界面"
 note = "左下角「基地」"
 
+[[pages."星图".elements]]
+name = "anchor_map_tabs"
+type = "anchor"
+box = [
+    0.55,
+    0.9163,
+    0.6641,
+    0.9625,
+]
+template = "anchor_map_tabs"
+note = "底部「前往寻宝」雷达（星图独有）"
+
 [[pages."基地主界面".elements]]
 name = "anchor_base_tab"
 type = "anchor"
@@ -51,8 +51,8 @@ box = [
     0.5312,
     0.975,
 ]
-template = "anchor_base_tab"
-note = "底部中间「基地建设」页签"
+template = "cal_基地主界面_anchor_base_tab"
+note = "底部「基地建设」页签（按当前账号重裁）"
 
 [[pages."基地主界面".elements]]
 name = "btn_base_build"
@@ -70,37 +70,25 @@ note = "点它进建设页"
 name = "btn_back_map"
 type = "back"
 box = [
-    0.005,
-    0.933,
-    0.088,
-    0.992,
+    0.015234,
+    0.90625,
+    0.063672,
+    0.974375,
 ]
 to = "星图"
 note = "左下「返回地图」"
 
 [[pages."基地主界面".elements]]
-name = "text_queue_time_1"
+name = "text_queue_counter"
 type = "text"
 box = [
-    0.474,
-    0.888,
-    0.524,
-    0.919,
+    0.484,
+    0.943,
+    0.516,
+    0.974,
 ]
-expect = "\\d{1,3}:\\d{2}:\\d{2}"
-note = "建造队列倒计时 1"
-
-[[pages."基地主界面".elements]]
-name = "text_queue_time_2"
-type = "text"
-box = [
-    0.596,
-    0.944,
-    0.64,
-    0.973,
-]
-expect = "\\d{1,3}:\\d{2}:\\d{2}"
-note = "建造队列倒计时 2"
+expect = "\\d+/\\d+"
+note = "建造队列 0/2、1/2、2/2（基地建设页签右边那格）"
 
 [[pages."基地建设".elements]]
 name = "anchor_title"
@@ -131,9 +119,9 @@ name = "cards"
 type = "list"
 box = [
     0.0,
-    0.775,
-    1.0,
-    0.88,
+    0.779375,
+    0.958984,
+    0.95,
 ]
 rows = 4
 cols = 3
@@ -150,6 +138,20 @@ box = [
 ]
 expect = "\\d+/\\d+"
 note = "港区底部计数"
+
+[[pages."基地建设".elements]]
+name = "back"
+type = "back"
+box = [
+    0.940625,
+    0.028125,
+    0.982031,
+    0.060625,
+]
+to = "基地主界面"
+
+[pages."建筑详情"]
+priority = 10
 
 [[pages."建筑详情".elements]]
 name = "anchor_detail_info"
@@ -185,7 +187,8 @@ box = [
     0.336,
 ]
 expect = "等级"
-note = "下一等级（可升级时才有）"
+note = "下一等级（可升级时才出现）"
+optional = true
 
 [[pages."建筑详情".elements]]
 name = "btn_level"
@@ -200,18 +203,6 @@ to = "建筑详情"
 note = "橙色「升级 / 建造」"
 
 [[pages."建筑详情".elements]]
-name = "btn_enhance"
-type = "button"
-box = [
-    0.5,
-    0.9,
-    0.62,
-    0.962,
-]
-to = "建筑详情"
-note = "橙色「强化」"
-
-[[pages."建筑详情".elements]]
 name = "back_to_cards"
 type = "back"
 box = [
@@ -222,6 +213,31 @@ box = [
 ]
 to = "基地建设"
 note = "右上收起：回建筑列表"
+
+[[pages."建筑详情".elements]]
+name = "btn_enhance"
+type = "button"
+box = [
+    0.508203,
+    0.90625,
+    0.610156,
+    0.95875,
+]
+to = "建筑详情"
+note = "橙色「强化」"
+
+[[pages."建筑详情".elements]]
+name = "text_level_max"
+type = "text"
+box = [
+    0.454297,
+    0.918125,
+    0.539062,
+    0.946875,
+]
+expect = "上限"
+note = "「等级达到上限」提示（满级时才有）"
+optional = true
 
 [[pages."一键升级面板".elements]]
 name = "anchor_base_first"

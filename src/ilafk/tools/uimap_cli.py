@@ -125,6 +125,9 @@ def cmd_verify(argv: list[str]) -> int:
         else:
             good = bool(element.to)
             detail = f"-> {element.to or '（未填）'}"
+        if not good and element.optional:
+            good = True
+            detail += "（可选）"
         if not good:
             failures += 1
         color = (80, 220, 120) if good else (60, 60, 240)

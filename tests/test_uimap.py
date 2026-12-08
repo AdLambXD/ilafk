@@ -147,3 +147,40 @@ def test_read_text_uses_expect_regex(tmp_path):
 
     texts, ok = uimap.read_text(FakeFrame(), element, FakeOcr(["没有数字"]))
     assert ok is False
+
+def test_optional_and_priority_roundtrip(tmp_path):
+    uimap = make_map(tmp_path)
+    page = uimap.page("建筑详情", create=True)
+    page.priority = 10
+    page.elements.append(
+        Element("text_next", "text", (0.1, 0.1, 0.2, 0.2), expect="等级", optional=True)
+    )
+    uimap.save()
+
+    loaded = UiMap(tmp_path / "ui_map.toml")
+    loaded.load(force=True)
+    loaded_page = loaded.pages["建筑详情"]
+    assert loaded_page.priority == 10
+    assert loaded_page.elements[0].optional is True
+
+
+def test_detect_prefers_priority_when_both_qualify(tmp_path):
+    """两个页面同分时，priority 大的赢（建筑详情要压过基地建设）。"""
+    uimap = make_map(tmp_path)
+    templates = tmp_path / "templates"
+    image = np.zeros((60, 80, 3), np.uint8)
+    cv2.circle(image, (40, 30), 22, (30, 200, 255), -1)
+    ok, buf = cv2.imencode(".png", image)
+    assert ok
+    (templates / "same.png").write_bytes(buf.tobytes())
+
+    low = uimap.page("基地建设", create=True)
+    low.elements.append(Element("a", "anchor", (0.10, 0.15, 0.2333, 0.30), template="same"))
+    high = uimap.page("建筑详情", create=True)
+    high.priority = 10
+    high.elements.append(Element("a", "anchor", (0.10, 0.15, 0.2333, 0.30), template="same"))
+
+    scene = np.zeros((400, 600, 3), np.uint8)
+    scene[60:120, 60:140] = image
+    page, score = uimap.detect(scene)
+    assert page is not None and page.name == "建筑详情" and score > 0.95
