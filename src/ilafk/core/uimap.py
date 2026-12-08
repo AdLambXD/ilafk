@@ -123,6 +123,23 @@ class ElementHit:
     score: float
 
 
+@dataclass
+class CardRow:
+    """列表区里的一行建筑卡片。"""
+
+    name: str
+    cx: int
+    cy: int
+    cur: int | None = None
+    total: int | None = None
+
+    @property
+    def label(self) -> str:
+        if self.cur is None or self.total is None:
+            return self.name
+        return f"{self.name} {self.cur}/{self.total}"
+
+
 class UiMap:
     """ui_map.toml 的读写 + 页面识别。"""
 
@@ -309,3 +326,59 @@ class UiMap:
     def buttons(self, page_name: str) -> list[Element]:
         page = self.page(page_name)
         return page.of_type("button", "back") if page else []
+
+    def read_cards(self, frame, element: Element, ocr, scale: float = 1.6) -> list[CardRow]:
+        """读 list 元素里的建筑卡片：名字 + 当前/满级 + 点击坐标。
+
+        视觉顺序 = 先按行（y 分带）再按列（x），和 OCR 返回顺序无关。
+        """
+        import cv2
+
+        height, width = frame.image.shape[:2]
+        x0, y0, x1, y1 = element.px(width, height)
+        roi = frame.image[y0:y1, x0:x1]
+        if roi.size == 0:
+            return []
+        big = cv2.resize(roi, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+        items = ocr.read(big, min_score=0.5)
+
+        names: list[tuple[str, int, int]] = []
+        levels: list[tuple[int, int, int, int]] = []
+        for item in items:
+            text = item.text.strip()
+            cx = int(item.cx / scale) + x0
+            cy = int(item.cy / scale) + y0
+            match = re.fullmatch(r"(\d{1,2})\s*[/／]\s*(\d{1,2})", text)
+            if match:
+                levels.append((cx, cy, int(match.group(1)), int(match.group(2))))
+                continue
+            if not 2 <= len(text) <= 12:
+                continue
+            if text in ("中央区", "港区", "工业区"):
+                continue
+            if not all("\u4e00" <= ch <= "\u9fff" or ch.isdigit() for ch in text):
+                continue
+            names.append((text, cx, cy))
+
+        rows: list[CardRow] = []
+        for text, cx, cy in names:
+            best: tuple[int, int, int] | None = None
+            for level_x, level_y, cur, total in levels:
+                if abs(level_y - cy) > 24 or level_x < cx:
+                    continue
+                distance = level_x - cx
+                if distance > 420:
+                    continue
+                if best is None or distance < best[0]:
+                    best = (distance, cur, total)
+            rows.append(
+                CardRow(
+                    name=text,
+                    cx=cx,
+                    cy=cy,
+                    cur=best[1] if best else None,
+                    total=best[2] if best else None,
+                )
+            )
+        rows.sort(key=lambda row: (round(row.cy / 40), row.cx))
+        return rows

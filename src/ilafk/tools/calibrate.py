@@ -31,6 +31,7 @@ from ..core.config import Config
 from ..core.ocr import OcrEngine
 from ..core.pages import PageDetector
 from ..core.paths import REPORT_DIR, TEMPLATES, UI_MAP_FILE, ensure_dirs
+from ..core.profiles import Profile, Profiles, Step
 from ..core.uimap import ELEMENT_TYPES, Element, UiMap
 from ..core.vision import save_png
 from ..core.window import WindowLocator
@@ -82,6 +83,8 @@ class CalibrationCenter:
             self.uimap.load(force=True)
         except Exception as exc:
             messagebox.showwarning("界面地图读取失败", f"{UI_MAP_FILE}\n\n{exc}")
+        self.profiles = Profiles()
+        self.profiles.load(force=True)
 
         self.frame: Frame | None = None
         self.game = None
@@ -146,15 +149,18 @@ class CalibrationCenter:
         notebook = ttk.Notebook(self.root)
         notebook.pack(fill="both", expand=True, padx=6, pady=6)
         self.tab_pages = ttk.Frame(notebook)
+        self.tab_routes = ttk.Frame(notebook)
         self.tab_keys = ttk.Frame(notebook)
         self.tab_diag = ttk.Frame(notebook)
         self.tab_self = ttk.Frame(notebook)
         notebook.add(self.tab_pages, text="页面 / 区域")
+        notebook.add(self.tab_routes, text="速本路线")
         notebook.add(self.tab_keys, text="按键")
         notebook.add(self.tab_diag, text="诊断")
         notebook.add(self.tab_self, text="自检")
 
         self._build_pages_tab()
+        self._build_routes_tab()
         self._build_keys_tab()
         self._build_diag_tab()
         self._build_self_tab()
@@ -281,6 +287,260 @@ class CalibrationCenter:
         tk.Label(props, textvariable=self.elem_score, width=10, anchor="w").grid(row=1, column=5, sticky="w")
         tk.Button(props, text="保存元素", command=self._save_element).grid(row=1, column=6, padx=6)
         tk.Button(props, text="验证本页", command=self._verify_current_page).grid(row=0, column=6, padx=6)
+
+    # ---------------- 速本路线 ----------------
+    def _build_routes_tab(self) -> None:
+        frame = self.tab_routes
+
+        tk.Label(
+            frame,
+            text="顺序越靠前越优先；到目标等级就跳过。0 = 不限等级。「从当前画面读取建筑」直接读基地建设页的卡片。",
+            anchor="w", bg="#1b2733", fg="#9fe3ff", padx=8, pady=4,
+        ).pack(fill="x", pady=(0, 4))
+
+        bar = tk.Frame(frame)
+        bar.pack(fill="x", pady=(0, 4))
+        tk.Label(bar, text="方案").pack(side="left")
+        self.profile_var = tk.StringVar()
+        self.profile_combo = ttk.Combobox(bar, textvariable=self.profile_var, width=16, state="readonly")
+        self.profile_combo.pack(side="left", padx=4)
+        self.profile_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_profile_change())
+        tk.Button(bar, text="设为启用", command=self._set_active_profile).pack(side="left", padx=2)
+        tk.Button(bar, text="新建", command=self._new_profile).pack(side="left", padx=2)
+        tk.Button(bar, text="复制", command=self._copy_profile).pack(side="left", padx=2)
+        tk.Button(bar, text="删除", command=self._delete_profile).pack(side="left", padx=2)
+        self.profile_state = tk.StringVar(value="")
+        tk.Label(bar, textvariable=self.profile_state, anchor="w", fg="#ffd479").pack(side="left", padx=10)
+
+        body = tk.Frame(frame)
+        body.pack(fill="both", expand=True)
+
+        left = tk.Frame(body)
+        left.pack(side="left", fill="both", expand=True)
+        self.steps_tree = ttk.Treeview(left, columns=("name", "level"), show="tree headings", height=16)
+        self.steps_tree.heading("#0", text="顺序")
+        self.steps_tree.heading("name", text="建筑")
+        self.steps_tree.heading("level", text="目标等级")
+        self.steps_tree.column("#0", width=60)
+        self.steps_tree.column("name", width=260)
+        self.steps_tree.column("level", width=90)
+        self.steps_tree.pack(fill="both", expand=True)
+        self.steps_tree.bind("<Double-1>", lambda _e: self._edit_step_level())
+
+        ops = tk.Frame(left)
+        ops.pack(fill="x", pady=4)
+        tk.Button(ops, text="添加步骤", command=self._add_step).pack(side="left", padx=2)
+        tk.Button(ops, text="改等级", command=self._edit_step_level).pack(side="left", padx=2)
+        tk.Button(ops, text="上移", command=lambda: self._move_step(-1)).pack(side="left", padx=2)
+        tk.Button(ops, text="下移", command=lambda: self._move_step(1)).pack(side="left", padx=2)
+        tk.Button(ops, text="删除步骤", command=self._delete_step).pack(side="left", padx=2)
+        tk.Button(ops, text="从当前画面读取建筑", command=self._grab_buildings).pack(side="left", padx=10)
+        tk.Button(ops, text="保存路线", command=self._save_profiles).pack(side="right", padx=2)
+
+        right = tk.Frame(body, width=280)
+        right.pack(side="left", fill="y")
+        right.pack_propagate(False)
+        tk.Label(right, text="方案说明").pack(anchor="w")
+        self.profile_note = tk.StringVar()
+        tk.Entry(right, textvariable=self.profile_note).pack(fill="x")
+        self.profile_strict = tk.BooleanVar(value=False)
+        tk.Checkbutton(
+            right, text="严格：路线没命中就不升（否则回退到第一张能升的）",
+            variable=self.profile_strict, wraplength=260, justify="left",
+        ).pack(anchor="w", pady=4)
+        tk.Label(right, text="锁定建筑（逗号分隔，永不升级）").pack(anchor="w")
+        self.profile_locked = tk.StringVar()
+        tk.Entry(right, textvariable=self.profile_locked).pack(fill="x")
+
+        self._refresh_profiles()
+
+    def _refresh_profiles(self, select: str | None = None) -> None:
+        names = list(self.profiles.profiles)
+        self.profile_combo["values"] = names
+        if select:
+            self.profile_var.set(select)
+        elif not self.profile_var.get() and names:
+            self.profile_var.set(self.profiles.active or names[0])
+        self._on_profile_change()
+
+    def _current_profile(self) -> Profile | None:
+        return self.profiles.get(self.profile_var.get())
+
+    def _on_profile_change(self) -> None:
+        profile = self._current_profile()
+        self.steps_tree.delete(*self.steps_tree.get_children())
+        if profile is None:
+            self.profile_state.set("")
+            self.profile_note.set("")
+            self.profile_strict.set(False)
+            self.profile_locked.set("")
+            return
+        for index, step in enumerate(profile.build_order):
+            self.steps_tree.insert(
+                "", "end", iid=f"s{index}", text=str(index + 1),
+                values=(step.name, step.target_level or "不限"),
+            )
+        self.profile_note.set(profile.note)
+        self.profile_strict.set(profile.strict)
+        self.profile_locked.set("，".join(profile.locked_buildings))
+        active = "（已启用）" if self.profiles.active == profile.name else "（未启用）"
+        self.profile_state.set(f"{len(profile.build_order)} 步 {active}")
+
+    def _apply_profile_fields(self) -> None:
+        profile = self._current_profile()
+        if profile is None:
+            return
+        profile.note = self.profile_note.get().strip()
+        profile.strict = bool(self.profile_strict.get())
+        raw = self.profile_locked.get().replace("，", ",")
+        profile.locked_buildings = [part.strip() for part in raw.split(",") if part.strip()]
+
+    def _save_profiles(self) -> None:
+        self._apply_profile_fields()
+        try:
+            self.profiles.save()
+        except Exception as exc:
+            messagebox.showerror("保存失败", str(exc))
+            return
+        self._on_profile_change()
+        self.status.set(f"速本路线已保存到 {self.profiles.path}")
+
+    def _set_active_profile(self) -> None:
+        name = self.profile_var.get()
+        if not name:
+            return
+        self.profiles.active = name
+        self._save_profiles()
+        self.status.set(f"已启用方案「{name}」")
+
+    def _new_profile(self) -> None:
+        name = _prompt(self.root, "新建方案", "方案名（例如：速本）")
+        if not name:
+            return
+        name = self.profiles.unique_name(name)
+        self.profiles.page(name, create=True)
+        self._refresh_profiles(select=name)
+        self._save_profiles()
+
+    def _copy_profile(self) -> None:
+        source = self.profile_var.get()
+        if not source:
+            return
+        name = _prompt(self.root, "复制方案", "新方案名", f"{source}副本")
+        if not name:
+            return
+        name = self.profiles.unique_name(name)
+        self.profiles.copy(source, name)
+        self._refresh_profiles(select=name)
+        self._save_profiles()
+
+    def _delete_profile(self) -> None:
+        name = self.profile_var.get()
+        profile = self._current_profile()
+        if profile is None:
+            return
+        if not messagebox.askyesno("删除方案", f"确定删除方案「{name}」？"):
+            return
+        self.profiles.delete(name)
+        self.profile_var.set("")
+        self._refresh_profiles()
+        self._save_profiles()
+
+    def _selected_step_index(self) -> int | None:
+        sel = self.steps_tree.selection()
+        if not sel:
+            return None
+        try:
+            return int(sel[0][1:])
+        except ValueError:
+            return None
+
+    def _add_step(self) -> None:
+        profile = self._current_profile()
+        if profile is None:
+            messagebox.showwarning("提示", "先选/新建一个方案")
+            return
+        name = _prompt(self.root, "添加步骤", "建筑名（和卡片上的字一致，模糊匹配也行）")
+        if not name:
+            return
+        level = _prompt_int(self.root, "目标等级", f"「{name}」升到几级？（0 = 不限）", 0)
+        if level is None:
+            return
+        profile.build_order.append(Step(name.strip(), max(0, level)))
+        self._on_profile_change()
+        self._save_profiles()
+
+    def _edit_step_level(self) -> None:
+        profile = self._current_profile()
+        index = self._selected_step_index()
+        if profile is None or index is None or index >= len(profile.build_order):
+            return
+        step = profile.build_order[index]
+        level = _prompt_int(self.root, "目标等级", f"「{step.name}」升到几级？（0 = 不限）", step.target_level)
+        if level is None:
+            return
+        step.target_level = max(0, level)
+        self._on_profile_change()
+        self._save_profiles()
+
+    def _move_step(self, delta: int) -> None:
+        profile = self._current_profile()
+        index = self._selected_step_index()
+        if profile is None or index is None:
+            return
+        target = index + delta
+        if not 0 <= target < len(profile.build_order):
+            return
+        steps = profile.build_order
+        steps[index], steps[target] = steps[target], steps[index]
+        self._on_profile_change()
+        self.steps_tree.selection_set(f"s{target}")
+        self._save_profiles()
+
+    def _delete_step(self) -> None:
+        profile = self._current_profile()
+        index = self._selected_step_index()
+        if profile is None or index is None or index >= len(profile.build_order):
+            return
+        profile.build_order.pop(index)
+        self._on_profile_change()
+        self._save_profiles()
+
+    def _grab_buildings(self) -> None:
+        """从当前画面（基地建设页的建筑卡片）读出建筑名和等级，补进路线。"""
+        profile = self._current_profile()
+        if profile is None:
+            messagebox.showwarning("提示", "先选/新建一个方案")
+            return
+        page = self.uimap.page("基地建设")
+        cards_element = page.find("cards") if page else None
+        if cards_element is None:
+            messagebox.showwarning("提示", "ui_map 里没有「基地建设 / cards」列表区，先去框一个")
+            return
+        self.refresh(manual=True)
+        if self.frame is None:
+            return
+        rows = self.uimap.read_cards(self.frame, cards_element, self.ocr)
+        if not rows:
+            messagebox.showwarning(
+                "没读到建筑",
+                "当前画面里没读到建筑卡片。\n请在游戏里切到「基地建设」的建筑列表视图（底部有中央区/港区/工业区），再点一次。",
+            )
+            return
+        existing = {step.name for step in profile.build_order}
+        added = []
+        for row in rows:
+            if row.name in existing:
+                continue
+            profile.build_order.append(Step(row.name, row.total or 0))
+            existing.add(row.name)
+            added.append(f"{row.label} → {row.total or '不限'}")
+        self._on_profile_change()
+        self._save_profiles()
+        if added:
+            messagebox.showinfo("已加入路线", "新增：\n" + "\n".join(added))
+        else:
+            messagebox.showinfo("已是最新", f"读到的 {len(rows)} 个建筑都已在路线里。")
 
     # ---------------- 按键 ----------------
     def _build_keys_tab(self) -> None:
@@ -640,6 +900,9 @@ class CalibrationCenter:
 
     def _autosave(self) -> None:
         """每次增删改都落盘，避免"框了半天忘了 Ctrl+S"。"""
+        if self._disk_changed():
+            self.status.set("ui_map.toml 被外部改过了，自动保存已暂停；按 Ctrl+S 选择「覆盖 / 重新载入」")
+            return
         try:
             self.uimap.save()
         except Exception as exc:  # pragma: no cover - 磁盘问题才走到
@@ -773,7 +1036,30 @@ class CalibrationCenter:
         return (x1 - x0, y1 - y0)
 
     # ================= 保存 / 诊断 =================
+    def _disk_changed(self) -> bool:
+        """ui_map.toml 是否被别的程序/手动改过（防止把外部修改冲掉）。"""
+        try:
+            return self.uimap.path.exists() and self.uimap.path.stat().st_mtime != self.uimap._mtime
+        except OSError:
+            return False
+
     def save(self) -> None:
+        if self._disk_changed():
+            answer = messagebox.askyesnocancel(
+                "ui_map.toml 已被外部修改",
+                "磁盘上的 ui_map.toml 和本窗口载入时不一样了（可能刚手改过，或另一份在保存）。\n\n"
+                "是 = 用本窗口的内容覆盖\n"
+                "否 = 重新载入磁盘上的版本（本窗口未保存的修改会丢）\n"
+                "取消 = 什么都不做",
+            )
+            if answer is None:
+                return
+            if answer is False:
+                self.uimap.load(force=True)
+                self._refresh_pages()
+                self._redraw()
+                self.status.set("已重新载入磁盘上的 ui_map.toml")
+                return
         try:
             self.uimap.save()
         except Exception as exc:
@@ -893,6 +1179,14 @@ def _prompt(root: tk.Tk, title: str, label: str, initial: str = "") -> str | Non
 
     value = simpledialog.askstring(title, label, initialvalue=initial, parent=root)
     return value.strip() if value else None
+
+
+def _prompt_int(root: tk.Tk, title: str, label: str, initial: int = 0) -> int | None:
+    from tkinter import simpledialog
+
+    return simpledialog.askinteger(
+        title, label, initialvalue=initial, minvalue=0, maxvalue=20, parent=root
+    )
 
 
 def main() -> int:
