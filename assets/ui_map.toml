@@ -6,28 +6,8 @@
 
 version = 1
 
-[[pages."星系列表".elements]]
-name = "anchor_galaxy_title"
-type = "anchor"
-box = [
-    0.0098,
-    0.0187,
-    0.1485,
-    0.0687,
-]
-template = "anchor_galaxy_title"
-note = "「拉格朗日银河」标题"
-
-[[pages."星系列表".elements]]
-name = "anchor_2"
-type = "anchor"
-box = [
-    0.123047,
-    0.07,
-    0.126562,
-    0.11875,
-]
-template = "cal_星系列表_anchor_2"
+[pages."星系列表"]
+elements = []
 
 [[pages."星图".elements]]
 name = "anchor_map_tabs"

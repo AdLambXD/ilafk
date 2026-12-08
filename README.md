@@ -67,23 +67,30 @@ uv sync
 
 ## 日常使用
 
-双击 `start.bat`，或者：
+两个双击入口：
+
+| 文件 | 作用 |
+| --- | --- |
+| `start.bat` | 挂机主程序（F6 开升本 / F10 HUD / Ctrl+Alt+Q 退出） |
+| `校准中心.bat` | 校准中心（F5 抓图 / F2 切换框选方式） |
+
+两个不要同时开——主程序会抢前台和点击，校准会被打断。**先退主程序再校准。**
 
 ```bash
 uv run ilafk            # 启动（F6 开升本 / F10 HUD / Ctrl+Alt+Q 退出）
 uv run ilafk probe      # 抓一帧检查采集是否正常
 uv run ilafk selftest   # 窗口/抓帧/坐标自检
 uv run ilafk replay reports/xxx.png --ocr --annotate   # 离线验证识别，不碰游戏
-uv run ilafk calibrate  # 图形化重新标定区域和模板
+uv run ilafk calibrate  # 校准中心（等同双击 校准中心.bat）
 uv run ilafk record 120 # 录 2 分钟你自己的鼠标轨迹
 uv run ilafk fit        # 用录到的轨迹拟合拟人参数
 ```
 
 ## 校准中心（界面知识全部来自这里）
 
-```bash
-uv run ilafk calibrate
-```
+双击 `校准中心.bat`（或 `uv run ilafk calibrate`）。
+
+**F5 只是校准窗口里的抓图键**，不是主程序的热键，也不是启动方式。
 
 四个页签：
 
