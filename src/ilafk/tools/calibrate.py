@@ -25,6 +25,7 @@ from tkinter import messagebox, ttk
 import PIL.Image
 import PIL.ImageTk
 
+from ..core import win32
 from ..core.capture import Capturer, Frame
 from ..core.config import Config
 from ..core.ocr import OcrEngine
@@ -89,6 +90,7 @@ class CalibrationCenter:
         self.origin = (0, 0)
         self.selected: Element | None = None
         self.use_overlay = tk.BooleanVar(value=True)
+        self.topmost = tk.BooleanVar(value=True)
         self._drag_start: tuple[float, float] | None = None
         self._drag_id: int | None = None
         self._pending_box: tuple[int, int, int, int] | None = None
@@ -97,9 +99,43 @@ class CalibrationCenter:
         self._build()
         self._refresh_pages()
         self.root.after(200, self.refresh)
-        self.root.bind("<F5>", lambda _event: self.refresh())
+        self.root.bind("<F5>", lambda _event: self.refresh(manual=True))
         self.root.bind("<F2>", lambda _event: self._toggle_mode())
         self.root.bind("<Control-s>", lambda _event: self.save())
+        # 不用焦点也能用 F5/F2：直接轮询按键状态（和主程序同一套做法）
+        self._f5_down = False
+        self._f2_down = False
+        self.root.after(50, self._poll_keys)
+        # 全屏游戏会盖住普通窗口，默认置顶
+        self._apply_topmost()
+        self.root.lift()
+        try:
+            self.root.focus_force()
+        except Exception:  # pragma: no cover
+            pass
+
+    def _apply_topmost(self) -> None:
+        try:
+            self.root.attributes("-topmost", bool(self.topmost.get()))
+        except Exception:  # pragma: no cover
+            pass
+
+    def _poll_keys(self) -> None:
+        try:
+            f5 = win32.key_pressed(0x74)  # VK_F5
+            if f5 and not self._f5_down:
+                self._f5_down = True
+                self.refresh(manual=True)
+            elif not f5:
+                self._f5_down = False
+            f2 = win32.key_pressed(0x71)  # VK_F2
+            if f2 and not self._f2_down:
+                self._f2_down = True
+                self._toggle_mode()
+            elif not f2:
+                self._f2_down = False
+        finally:
+            self.root.after(50, self._poll_keys)
 
     # ================= UI =================
     def _build(self) -> None:
@@ -134,6 +170,19 @@ class CalibrationCenter:
     def _build_pages_tab(self) -> None:
         frame = self.tab_pages
 
+        from ..core.safety import is_running
+
+        if is_running():
+            tk.Label(
+                frame,
+                text="⚠ 挂机主程序还在跑（另一个窗口）：先 Ctrl+Alt+Q 退出，否则它会抢前台、点击，校准会被打断",
+                anchor="w",
+                bg="#5a1a1a",
+                fg="#ffd0d0",
+                padx=8,
+                pady=4,
+            ).pack(fill="x", pady=(0, 4))
+
         hint = tk.Label(
             frame,
             text=(
@@ -160,10 +209,13 @@ class CalibrationCenter:
         tk.Button(bar, text="重命名", command=self._rename_page).pack(side="left", padx=2)
         tk.Button(bar, text="删除页面", command=self._delete_page).pack(side="left", padx=2)
         tk.Label(bar, text="  ").pack(side="left")
-        tk.Button(bar, text="抓图 F5", command=self.refresh).pack(side="left", padx=2)
+        tk.Button(bar, text="抓图 F5", command=lambda: self.refresh(manual=True)).pack(side="left", padx=2)
         tk.Checkbutton(
             bar, text="游戏上直接框 F2 切换", variable=self.use_overlay,
             command=self._on_mode_change,
+        ).pack(side="left", padx=6)
+        tk.Checkbutton(
+            bar, text="窗口置顶", variable=self.topmost, command=self._apply_topmost,
         ).pack(side="left", padx=6)
         tk.Button(bar, text="保存 Ctrl+S", command=self.save).pack(side="right", padx=2)
 
@@ -318,14 +370,29 @@ class CalibrationCenter:
         self.self_text.pack(fill="both", expand=True)
 
     # ================= 抓图 / 绘制 =================
-    def refresh(self) -> None:
+    def refresh(self, manual: bool = False) -> None:
         self.game = self.locator.find(force=True)
         if self.game is None:
             self.status.set("找不到游戏窗口（先启动游戏）")
+            if manual:
+                messagebox.showwarning(
+                    "找不到游戏窗口",
+                    "没有找到 infinite_lagrange_cn.exe 的窗口。\n\n"
+                    "确认游戏已经启动（可以先点一下游戏让它在前台），再按 F5。",
+                    parent=self.root,
+                )
             return
         frame = self.capturer.grab(self.game)
         if frame is None:
             self.status.set(f"抓帧失败：{self.capturer.last_error}")
+            if manual:
+                messagebox.showwarning(
+                    "抓帧失败",
+                    f"{self.capturer.last_error}\n\n"
+                    "程序会依次尝试 printwindow / mss / dxgi；\n"
+                    "如果游戏最小化了，先恢复窗口再抓。",
+                    parent=self.root,
+                )
             return
         self.frame = frame
         self._redraw()
@@ -477,7 +544,7 @@ class CalibrationCenter:
             messagebox.showwarning("提示", "先选一个页面（没有就点「新建页面」）")
             return
         if self.frame is None:
-            self.refresh()
+            self.refresh(manual=True)
             if self.frame is None:
                 return
         if self.use_overlay.get():
@@ -661,7 +728,7 @@ class CalibrationCenter:
         self.status.set(f"已保存 {UI_MAP_FILE}（{len(self.uimap.pages)} 个页面）")
 
     def _diagnose_page(self) -> None:
-        self.refresh()
+        self.refresh(manual=True)
         if self.frame is None:
             return
         lines = ["== ui_map 页面匹配 =="]
@@ -683,7 +750,7 @@ class CalibrationCenter:
             messagebox.showwarning("提示", "先选页面")
             return
         if self.frame is None:
-            self.refresh()
+            self.refresh(manual=True)
             if self.frame is None:
                 return
         image = self.frame.image.copy()
@@ -773,26 +840,18 @@ def _prompt(root: tk.Tk, title: str, label: str, initial: str = "") -> str | Non
 def main() -> int:
     ensure_dirs()
     cfg = Config()
+
+    from ..core.logging import setup_logging
+    from ..core.paths import LOG_DIR
+
+    log_cfg = cfg.app.get("log", {})
+    setup_logging(LOG_DIR, log_cfg.get("level", "INFO"), int(log_cfg.get("keep_days", 7)))
+
     root = tk.Tk()
-    root.title("ilafk 校准中心")
-
-    from ..core.safety import is_running
-
-    if is_running():
-        ok = messagebox.askokcancel(
-            "主程序还在跑",
-            "检测到挂机主程序正在运行。\n\n"
-            "它会在后台抓帧、切前台、甚至点击，校准框选会被打断。\n"
-            "建议先 Ctrl+Alt+Q 退出主程序。\n\n"
-            "仍要现在校准吗？",
-            parent=root,
-        )
-        if not ok:
-            root.destroy()
-            return 1
-
     app = CalibrationCenter(root, cfg)
     root.protocol("WM_DELETE_WINDOW", app.close)
+    log.info("校准中心已打开（F5 抓图 / F2 切换框选方式）")
+    print("校准中心已打开：F5 抓图，F2 切换「游戏上框/截图上框」，Ctrl+S 保存")
     root.mainloop()
     return 0
 
