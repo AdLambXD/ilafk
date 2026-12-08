@@ -30,9 +30,15 @@ TITLE_H = 22
 LINE_H = 21
 MAX_LINES = 9
 
+# HUD 位置：右上角，但压在分享/收起按钮下面。
+# 不能放左上角——那里是「基地建设」标题，而且桌面复制抓帧时会把 HUD 一起拍进去，
+# 标题被盖住就判不出页面（实测 unknown）。
+HUD_Y = 132
+HUD_GAP_RIGHT = 16
+
 
 class Hud:
-    """左上角状态面板。F10 显示/隐藏。"""
+    """右上角状态面板。F10 显示/隐藏。"""
 
     def __init__(self) -> None:
         self.root: tk.Tk | None = None
@@ -59,12 +65,23 @@ class Hud:
         canvas.pack()
         self.root = root
         self.canvas = canvas
-        root.geometry(f"{WIDTH}x{height}+16+16")
+        self._place(height)
         root.update_idletasks()
         self._make_overlay(height)
         self._ready = True
         log.info("HUD 已启动")
         return True
+
+    def _place(self, height: int) -> None:
+        """右上角贴边：横坐标按屏幕宽度算，纵坐标让开顶部按钮。"""
+        if self.root is None:
+            return
+        try:
+            screen_w = self.root.winfo_screenwidth()
+        except Exception:  # pragma: no cover
+            screen_w = 1920
+        x = max(16, screen_w - WIDTH - HUD_GAP_RIGHT)
+        self.root.geometry(f"{WIDTH}x{height}+{x}+{HUD_Y}")
 
     def _make_overlay(self, height: int) -> None:
         """置顶 + 不抢焦点。只 OR，不清 LAYERED（那是 Tk 自己的透明实现）。"""
@@ -124,7 +141,7 @@ class Hud:
         lines = self._status[:MAX_LINES] or ["ilafk 待机（F10 隐藏）"]
         height = PAD * 2 + TITLE_H + LINE_H * len(lines)
         canvas.configure(height=height)
-        self.root.geometry(f"{WIDTH}x{height}+16+16")
+        self._place(height)
 
         canvas.create_rectangle(0, 0, WIDTH - 1, height - 1, fill=BG, outline="#2a343d")
         canvas.create_rectangle(0, 0, 4, height - 1, fill=ACCENT, outline=ACCENT)

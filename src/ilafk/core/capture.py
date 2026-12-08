@@ -185,11 +185,13 @@ _BACKENDS = {
 class Capturer:
     """多后端自动降级。
 
-    前台上报时优先最快的桌面复制，后台优先 PrintWindow（不抢焦点也能抓）。
+    一律优先 PrintWindow：它只渲染游戏窗口自身，不会把置顶的 HUD 拍进来。
+    桌面复制（dxgi/mss）会把 HUD 一起截进画面，而 HUD 正好压在左上角
+    「基地建设」标题上，页面识别会直接失效（实测判成 unknown）。
     """
 
-    FOREGROUND_ORDER = ("dxgi", "mss", "printwindow")
-    BACKGROUND_ORDER = ("printwindow", "dxgi", "mss")
+    FOREGROUND_ORDER = ("printwindow", "dxgi", "mss")
+    BACKGROUND_ORDER = ("printwindow", "dxgi", "mss")  # 保留名字给旧配置/日志用
 
     def __init__(self, names: list[str] | None = None) -> None:
         self.backends: dict[str, CaptureBackend] = {}
@@ -209,12 +211,7 @@ class Capturer:
         self.last_backend: str | None = None
 
     def _order(self, window: GameWindow) -> list[str]:
-        preferred = self.FOREGROUND_ORDER if window.is_foreground else self.BACKGROUND_ORDER
-        names = [n for n in preferred if n in self.backends]
-        if self.last_backend in names:
-            names.remove(self.last_backend)
-            names.insert(0, self.last_backend)
-        return names
+        return [name for name in self.FOREGROUND_ORDER if name in self.backends]
 
     def grab(self, window: GameWindow | None) -> Frame | None:
         if window is None:

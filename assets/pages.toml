@@ -3,30 +3,37 @@
 # 判定 = templates 全部命中（模板分 ≥ threshold）
 # 模板在 assets/templates/*.png
 #
-# 用模板而不是 OCR 判断页面：模板匹配 17~180ms，OCR 要 1.3s+。
+# 用模板而不是 OCR 判断页面：模板匹配 20~40ms，OCR 要 1.6s+。
+# box = 模板在画面里的固定位置（归一化 x0,y0,x1,y1），只在框内搜。
+#       不写就全屏搜——全屏搜一个模板要 200~300ms，五个页面就是 1.5 秒。
 # TOML 的裸键不能写中文，带中文的分段必须加引号。
 
 [pages."星系列表"]
 # 「拉格朗日银河」标题：客户端重启/掉线后回到这个界面，只能人工选服
 templates = ["anchor_galaxy_title"]
 threshold = 0.90
+box = [0.0098, 0.0187, 0.1485, 0.0687]
 
 [pages."星图"]
 # 星图底部状态栏的「前往寻宝」雷达图标，基地界面没有这个
 templates = ["anchor_map_tabs"]
 threshold = 0.85
+box = [0.5500, 0.9163, 0.6641, 0.9625]
 
 [pages."基地主界面"]
 # 底部中间的「基地建设」页签：只在 3D 基地主界面出现
 templates = ["anchor_base_tab"]
 threshold = 0.85
+box = [0.4707, 0.9187, 0.5312, 0.9750]
 
 [pages."基地建设"]
 # 左上角「基地建设」标题条：这个页面独有
 templates = ["anchor_base_title"]
 threshold = 0.80
+box = [0.0031, 0.0112, 0.1172, 0.0656]
 
 [pages."一键升级面板"]
 # 面板底部「基地升级优先」文字，只在面板出现
 templates = ["anchor_base_first"]
 threshold = 0.80
+box = [0.5070, 0.7013, 0.6140, 0.7238]

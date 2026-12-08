@@ -44,9 +44,12 @@ ORANGE_HI = (30, 255, 255)
 
 TMPL_PANEL = "anchor_base_first"   # 面板底部「基地升级优先」
 TMPL_ONEKEY = "anchor_onekey_btn"  # 右上「一键升级」：只在建筑列表视图出现
+TMPL_DISTRICT = "anchor_district"  # 底部「中央区」标题：区域建筑卡片布局独有
+TMPL_DETAIL = "anchor_detail_info"  # 详情面板右上那个 i：建筑详情独有
 
 R_ONEKEY = "btn_onekey"
 R_TAB = "btn_base_tab"
+R_BASE_HOME = "btn_base_home"      # 星图左下角「基地」
 R_COLLAPSE = "btn_collapse"
 R_QUEUE = "queue_counter"          # 底部队列计数（0/2、1/2、2/2），需真机标定
 R_DISTRICTS = "district_strip"     # 底部「中央区/港区/工业区」标题条
@@ -58,6 +61,7 @@ DISTRICT_WORDS = ("中央区", "港区", "工业区")
 
 PANEL_THRESHOLD = 0.80
 ONEKEY_THRESHOLD = 0.85
+ANCHOR_THRESHOLD = 0.85
 
 
 class View(StrEnum):
@@ -303,7 +307,10 @@ class UpgradeModule(Module):
                 self._set_state("客户端停在选服界面（星系列表），需要人工登录")
                 self.note_error("在选服界面：自动升本暂停，等人处理")
                 return Outcome()
-            self._set_state(f"当前页面「{kind.value}」，不认识（只等不动）")
+            if kind is PageKind.STAR_MAP:
+                return self._go_base(window)
+            self._snapshot(frame, "unknown_page")
+            self._set_state(f"当前页面「{kind.value}」，不认识（只等不动，已存现场图）")
             return Outcome()
 
         self._queue = self._read_queue(frame)
@@ -322,20 +329,23 @@ class UpgradeModule(Module):
         return self._matches(frame, TMPL_PANEL, "panel_search", PANEL_THRESHOLD)
 
     def _detect_view(self, frame) -> tuple[View, PageKind]:
-        """返回 (子视图, 页面种类)。页面种类只用于日志和兜底判断。"""
+        """返回 (子视图, 页面种类)。页面种类只用于日志和兜底判断。
+
+        用模板而不是 OCR 区分四个子视图：模板 20ms，OCR 单次 1.6~2.5 秒，
+        每轮都要判好几次，OCR 会把一轮拖到 20 秒。
+        """
         if self._matches(frame, TMPL_ONEKEY, R_ONEKEY, ONEKEY_THRESHOLD):
             return View.BUILD_LIST, PageKind.BASE_BUILD
         kind = self.ctx.pages.detect(frame).kind
         if kind is PageKind.BASE_BUILD:
-            # 已经是基地建设页：三种可能
-            #   底部有区域建筑卡片 → 这是没有一键升级的账号（本账号）
-            #   左侧有「等级 x」面板 → 建筑详情
-            #   都没有 → 3D 全景（要靠底部页签展开）
-            if self._bottom_cards_visible(frame):
-                return View.LIST_NO_ONEKEY, kind
-            if self._detail_panel_visible(frame):
+            # 建筑详情：左侧面板右上角的 i 按钮
+            if self._matches(frame, TMPL_DETAIL, R_DETAIL_PANEL, ANCHOR_THRESHOLD):
                 return View.DETAIL, kind
-            return View.BASE_3D, kind
+            # 区域建筑卡片：底部「中央区」标题
+            if self._matches(frame, TMPL_DISTRICT, R_DISTRICTS, ANCHOR_THRESHOLD):
+                return View.LIST_NO_ONEKEY, kind
+            # 都认不出：按"底部坐标可能是卡片"处理，绝不点它
+            return View.LIST_NO_ONEKEY, kind
         if kind is PageKind.BASE_MAIN:
             return View.BASE_MAIN, kind
         return View.OTHER, kind
@@ -352,22 +362,6 @@ class UpgradeModule(Module):
             return None
         big = cv2.resize(roi, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
         return (x1, y1, scale, self.ctx.ocr.read(big, min_score=0.5))
-
-    def _bottom_cards_visible(self, frame) -> bool:
-        """底部是不是「中央区 / 港区 / 工业区」建筑卡片条。"""
-        got = self._ocr_region(frame, R_DISTRICTS, scale=1.6)
-        if got is None:
-            return False
-        joined = "".join(item.text for item in got[3])
-        return any(key in joined for key in DISTRICT_WORDS)
-
-    def _detail_panel_visible(self, frame) -> bool:
-        """左侧是不是「等级 x」建筑详情面板。"""
-        got = self._ocr_region(frame, R_DETAIL_PANEL, scale=2.0)
-        if got is None:
-            return False
-        joined = "".join(item.text for item in got[3])
-        return "等级" in joined
 
     # ---------------- 执行 ----------------
     def _run_step(self, step: Step, window, frame) -> Outcome:
@@ -421,13 +415,36 @@ class UpgradeModule(Module):
         self._settle()
         frame = self.ctx.capturer.grab(window)
         if frame is not None:
-            view, _ = self._detect_view(frame)
-            if view in (View.BUILD_LIST, View.LIST_NO_ONEKEY, View.DETAIL):
+            view, kind = self._detect_view(frame)
+            # 只要页面已经是「基地建设」就算进去了，子视图下一轮再细分
+            if kind is PageKind.BASE_BUILD:
                 self._set_state(f"已进入建设页（{view.value}）")
                 self.log.info("已从「%s」进入建设页", self._view.value)
                 return True
         self._set_state("点了「基地建设」页签但没进建设页，等下一轮")
+        self._snapshot(frame, "enter_build_failed")
         return False
+
+    def _go_base(self, window) -> Outcome:
+        """星图 → 点左下角「基地」，回到基地主界面。"""
+        if self.dry_run:
+            self._set_state("在星图，会点左下角「基地」（dry-run 不点）")
+            return Outcome()
+        center = self.region_center(R_BASE_HOME, *window.size)
+        if center is None:
+            self.note_error("未校准 btn_base_home")
+            return Outcome()
+        self.ctx.input.click(*center)
+        self._settle()
+        frame = self.ctx.capturer.grab(window)
+        if frame is not None:
+            kind = self.ctx.pages.detect(frame).kind
+            if kind in (PageKind.BASE_MAIN, PageKind.BASE_BUILD):
+                self._set_state(f"已从星图回到基地（{kind.value}）")
+                return Outcome(progress=True)
+        self._set_state("点了左下角「基地」但没回到基地，等下一轮")
+        self._snapshot(frame, "go_base_failed")
+        return Outcome()
 
     def _collapse(self, window) -> bool:
         if self.dry_run:

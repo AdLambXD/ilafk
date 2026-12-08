@@ -40,6 +40,7 @@ class PageRule:
     keywords: list[str] = field(default_factory=list)
     threshold: float = 0.8
     regions: dict[str, str] = field(default_factory=dict)
+    box: tuple[float, float, float, float] | None = None
 
 
 @dataclass
@@ -85,6 +86,10 @@ class PageDetector:
             except ValueError:
                 log.warning("未知页面名: %s", name)
                 continue
+            box_raw = entry.get("box")
+            box: tuple[float, float, float, float] | None = None
+            if isinstance(box_raw, list) and len(box_raw) == 4:
+                box = (float(box_raw[0]), float(box_raw[1]), float(box_raw[2]), float(box_raw[3]))
             rules.append(
                 PageRule(
                     kind=kind,
@@ -92,9 +97,31 @@ class PageDetector:
                     keywords=list(entry.get("keywords", [])),
                     threshold=float(entry.get("threshold", 0.8)),
                     regions=dict(entry.get("regions", {})),
+                    box=box,
                 )
             )
         self.rules = rules
+
+    @staticmethod
+    def _search_region(
+        rule: PageRule, width: int, height: int
+    ) -> tuple[int, int, int, int] | None:
+        """把规则里的归一化 box 放大 12% 转成像素搜索区。
+
+        模板都是从固定位置裁的，只在附近搜就够了：全屏搜一个模板要 200~300ms。
+        放大一点是为了容忍 HUD / 分辨率带来的轻微偏移。
+        """
+        if not rule.box:
+            return None
+        x0, y0, x1, y1 = rule.box
+        pad_x = (x1 - x0) * 0.12
+        pad_y = (y1 - y0) * 0.12
+        return (
+            int(max(0.0, x0 - pad_x) * width),
+            int(max(0.0, y0 - pad_y) * height),
+            int(min(1.0, x1 + pad_x) * width),
+            int(min(1.0, y1 + pad_y) * height),
+        )
 
     def detect(self, frame: Frame, ocr_items=None) -> Detection:
         image = frame.image
@@ -102,6 +129,7 @@ class PageDetector:
         for rule in self.rules:
             evidence: list[str] = []
             before: dict[str, Match | None] = {}
+            region = self._search_region(rule, frame.width, frame.height)
             ok = True
             total = 0.0
             for name in rule.templates:
@@ -110,7 +138,7 @@ class PageDetector:
                     ok = False
                     evidence.append(f"缺模板 {name}")
                     break
-                match = find_best(image, tmpl.image, rule.threshold)
+                match = find_best(image, tmpl.image, rule.threshold, region=region)
                 before[name] = match
                 if match is None:
                     ok = False
