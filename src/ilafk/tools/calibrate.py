@@ -122,7 +122,9 @@ class CalibrationCenter:
         self._build_diag_tab()
         self._build_self_tab()
 
-        self.status = tk.StringVar(value="启动中…")
+        self.status = tk.StringVar(
+            value="① 选/建页面　② F9 抓图　③ 拖框　④ 填属性　（每次修改自动存盘）"
+        )
         tk.Label(
             self.root, textvariable=self.status, anchor="w", padx=8, pady=4,
             bg="#101418", fg="#d7e3ee",
@@ -131,6 +133,21 @@ class CalibrationCenter:
     # ---------------- 页面 / 区域 ----------------
     def _build_pages_tab(self) -> None:
         frame = self.tab_pages
+
+        hint = tk.Label(
+            frame,
+            text=(
+                "① 选/建页面　② F9 抓图　③ 点「框选新元素」→ 屏幕变暗后按住左键拖框"
+                "（或直接在下方截图上拖）　④ 右侧选类型/起名 → 保存　（自动存盘）"
+            ),
+            anchor="w",
+            bg="#1b2733",
+            fg="#9fe3ff",
+            padx=8,
+            pady=4,
+        )
+        hint.pack(fill="x", pady=(0, 4))
+
         bar = tk.Frame(frame)
         bar.pack(fill="x", pady=(0, 4))
 
@@ -191,7 +208,8 @@ class CalibrationCenter:
         self.elem_score = tk.StringVar(value="-")
 
         tk.Label(props, text="名称").grid(row=0, column=0, sticky="e")
-        tk.Entry(props, textvariable=self.elem_name, width=18).grid(row=0, column=1, padx=4)
+        self.name_entry = tk.Entry(props, textvariable=self.elem_name, width=18)
+        self.name_entry.grid(row=0, column=1, padx=4)
         tk.Label(props, text="类型").grid(row=0, column=2, sticky="e")
         ttk.Combobox(
             props, textvariable=self.elem_type, width=14, state="readonly",
@@ -380,6 +398,7 @@ class CalibrationCenter:
         self.uimap.page(name, create=True)
         self.page_var.set(name)
         self._refresh_pages()
+        self._autosave()
         self.status.set(f"已新建页面「{name}」，切到游戏那页后按 F9 抓图，再框基准")
 
     def _rename_page(self) -> None:
@@ -392,6 +411,7 @@ class CalibrationCenter:
         self.uimap.rename_page(old, name)
         self.page_var.set(name)
         self._refresh_pages()
+        self._autosave()
 
     def _delete_page(self) -> None:
         name = self.page_var.get()
@@ -403,6 +423,7 @@ class CalibrationCenter:
         self.page_var.set("")
         self._refresh_pages()
         self._redraw()
+        self._autosave()
 
     def _refresh_tree(self) -> None:
         self.tree.delete(*self.tree.get_children())
@@ -506,7 +527,20 @@ class CalibrationCenter:
             self._crop_template(element)
             self._update_score(element)
         self._redraw()
-        self.status.set(f"已添加 {TYPE_LABEL.get(kind, kind)}「{name}」——填好属性后点「保存元素」")
+        self._autosave()
+        self.name_entry.focus_set()
+        self.status.set(
+            f"已添加 {TYPE_LABEL.get(kind, kind)}「{name}」——右侧可改类型/名字，改完点「保存元素」"
+        )
+
+    def _autosave(self) -> None:
+        """每次增删改都落盘，避免"框了半天忘了 Ctrl+S"。"""
+        try:
+            self.uimap.save()
+        except Exception as exc:  # pragma: no cover - 磁盘问题才走到
+            self.status.set(f"自动保存失败：{exc}")
+            return
+        self.status.set(f"已自动保存 ui_map.toml（{len(self.uimap.pages)} 个页面）")
 
     # ================= 截图上框（兜底模式） =================
     def _canvas_to_frame(self, cx: float, cy: float) -> tuple[int, int]:
@@ -519,7 +553,7 @@ class CalibrationCenter:
         )
 
     def _canvas_press(self, event) -> None:
-        if self.use_overlay.get() or self.frame is None:
+        if self.frame is None:
             return
         self._drag_start = self._canvas_to_frame(event.x, event.y)
         if self._drag_id is not None:
@@ -574,7 +608,7 @@ class CalibrationCenter:
         self._refresh_tree()
         self.tree.selection_set(element.name)
         self._redraw()
-        self.status.set(f"元素「{element.name}」已更新（记得 Ctrl+S 存盘）")
+        self._autosave()
 
     def _delete_element(self) -> None:
         page = self.uimap.page(self.page_var.get())
@@ -584,6 +618,7 @@ class CalibrationCenter:
         self.selected = None
         self._refresh_tree()
         self._redraw()
+        self._autosave()
 
     def _crop_template(self, element: Element) -> None:
         assert self.frame is not None
