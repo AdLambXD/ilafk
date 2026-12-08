@@ -8,7 +8,7 @@
     自检         窗口 / 抓帧 / 分辨率 / DPI / OCR / 热键
 
 操作要点：
-    - 游戏里切到目标页面，按 F9（或点「抓图」）抓一帧
+    - 游戏里切到目标页面，按 F5（或点「抓图」）抓一帧
     - 点「框选元素」：默认在游戏画面上直接拖（半透明层 + 放大镜），
       叠层异常时按 F2 切到「截图上框」模式
     - 框完在右侧选类型、起名、填目标页面，点「保存元素」
@@ -97,7 +97,7 @@ class CalibrationCenter:
         self._build()
         self._refresh_pages()
         self.root.after(200, self.refresh)
-        self.root.bind("<F9>", lambda _event: self.refresh())
+        self.root.bind("<F5>", lambda _event: self.refresh())
         self.root.bind("<F2>", lambda _event: self._toggle_mode())
         self.root.bind("<Control-s>", lambda _event: self.save())
 
@@ -123,7 +123,7 @@ class CalibrationCenter:
         self._build_self_tab()
 
         self.status = tk.StringVar(
-            value="① 选/建页面　② F9 抓图　③ 拖框　④ 填属性　（每次修改自动存盘）"
+            value="① 选/建页面　② F5 抓图　③ 拖框　④ 填属性　（每次修改自动存盘）"
         )
         tk.Label(
             self.root, textvariable=self.status, anchor="w", padx=8, pady=4,
@@ -137,7 +137,7 @@ class CalibrationCenter:
         hint = tk.Label(
             frame,
             text=(
-                "① 选/建页面　② F9 抓图　③ 点「框选新元素」→ 屏幕变暗后按住左键拖框"
+                "① 选/建页面　② F5 抓图　③ 点「框选新元素」→ 屏幕变暗后按住左键拖框"
                 "（或直接在下方截图上拖）　④ 右侧选类型/起名 → 保存　（自动存盘）"
             ),
             anchor="w",
@@ -160,7 +160,7 @@ class CalibrationCenter:
         tk.Button(bar, text="重命名", command=self._rename_page).pack(side="left", padx=2)
         tk.Button(bar, text="删除页面", command=self._delete_page).pack(side="left", padx=2)
         tk.Label(bar, text="  ").pack(side="left")
-        tk.Button(bar, text="抓图 F9", command=self.refresh).pack(side="left", padx=2)
+        tk.Button(bar, text="抓图 F5", command=self.refresh).pack(side="left", padx=2)
         tk.Checkbutton(
             bar, text="游戏上直接框 F2 切换", variable=self.use_overlay,
             command=self._on_mode_change,
@@ -399,7 +399,7 @@ class CalibrationCenter:
         self.page_var.set(name)
         self._refresh_pages()
         self._autosave()
-        self.status.set(f"已新建页面「{name}」，切到游戏那页后按 F9 抓图，再框基准")
+        self.status.set(f"已新建页面「{name}」，切到游戏那页后按 F5 抓图，再框基准")
 
     def _rename_page(self) -> None:
         old = self.page_var.get()
@@ -774,6 +774,23 @@ def main() -> int:
     ensure_dirs()
     cfg = Config()
     root = tk.Tk()
+    root.title("ilafk 校准中心")
+
+    from ..core.safety import is_running
+
+    if is_running():
+        ok = messagebox.askokcancel(
+            "主程序还在跑",
+            "检测到挂机主程序正在运行。\n\n"
+            "它会在后台抓帧、切前台、甚至点击，校准框选会被打断。\n"
+            "建议先 Ctrl+Alt+Q 退出主程序。\n\n"
+            "仍要现在校准吗？",
+            parent=root,
+        )
+        if not ok:
+            root.destroy()
+            return 1
+
     app = CalibrationCenter(root, cfg)
     root.protocol("WM_DELETE_WINDOW", app.close)
     root.mainloop()

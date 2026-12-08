@@ -214,3 +214,13 @@ class SingleInstance:
         if self._handle:
             win32._kernel32.CloseHandle(self._handle)
             self._handle = None
+
+
+def is_running(name: str = "Local\\ilafk-singleton") -> bool:
+    """主程序是不是还在跑（同名互斥量已存在）。校准前用它提醒用户。"""
+    handle = win32._kernel32.CreateMutexW(None, False, name)
+    try:
+        return ctypes.get_last_error() == 183  # ERROR_ALREADY_EXISTS
+    finally:
+        if handle:
+            win32._kernel32.CloseHandle(handle)
