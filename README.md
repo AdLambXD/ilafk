@@ -79,6 +79,38 @@ uv run ilafk record 120 # 录 2 分钟你自己的鼠标轨迹
 uv run ilafk fit        # 用录到的轨迹拟合拟人参数
 ```
 
+## 校准中心（界面知识全部来自这里）
+
+```bash
+uv run ilafk calibrate
+```
+
+四个页签：
+
+| 页签 | 做什么 |
+| --- | --- |
+| 页面 / 区域 | 框选识别基准、数据区、列表区、按钮、返回；写 `assets/ui_map.toml` |
+| 按键 | 点动作 → 按一下键 → 写 `config/hotkeys.toml` |
+| 诊断 | 「当前是哪页」给所有页面打分；「验证本页」逐区域判定并出标注图 |
+| 自检 | 窗口 / 抓帧后端 / 分辨率 / DPI / OCR / 热键 |
+
+操作流程：
+
+1. 游戏切到目标页面 → 按 **F9** 抓图
+2. 点「框选新元素」→ 在**游戏画面上直接拖框**（半透明层 + 8 倍放大镜）；
+   叠层异常就按 **F2** 切到「截图上框」
+3. 右侧选类型、起名、（按钮）填目标页面 → 「保存元素」
+4. `anchor` / `image` 会自动裁模板并立刻算分，**低于 0.95 会提示换一块**
+5. 全部框完 `Ctrl+S` 存盘；点「验证本页」出 `reports/calib_<页面>.png`
+
+命令行也能验，不开 GUI：
+
+```bash
+uv run ilafk uimap list
+uv run ilafk uimap verify                       # 抓当前画面，给每个页面打分
+uv run ilafk uimap verify --image reports/x.png # 离线验一张图
+```
+
 ## 配置
 
 | 文件 | 内容 |
@@ -89,9 +121,10 @@ uv run ilafk fit        # 用录到的轨迹拟合拟人参数
 | `config/human.toml` | 拟人轨迹参数（可被 `fit` 覆盖） |
 | `config/keymap.toml` | 键盘宏 |
 | `config/mines.toml` | 找矿权重与过滤 |
-| `assets/regions.toml` | 归一化界面坐标（真机实测） |
-| `assets/pages.toml` | 页面识别规则 |
-| `assets/templates/` | 锚点模板（从真机截图裁的） |
+| `assets/ui_map.toml` | **界面地图**（校准中心生成：页面 / 区域 / 按钮跳转） |
+| `assets/regions.toml` | 旧版归一化界面坐标（逐步迁到 ui_map） |
+| `assets/pages.toml` | 旧版页面识别规则 |
+| `assets/templates/` | 锚点模板（`cal_*` 是校准中心裁的） |
 
 `upgrade.toml` 默认 `enabled = false`、`dry_run = false`：启动后要按 F6 才开始，
 开始后是真点。想只看不点就把 `dry_run` 改成 `true`。

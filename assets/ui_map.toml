@@ -1,0 +1,175 @@
+# 界面地图：由 `uv run ilafk calibrate` 生成，也可以手改。
+# 坐标是归一化 0~1（相对游戏客户区），换分辨率不用重标。
+# type: anchor / text / image / list / button / back
+#   anchor 识别基准；text 数据区(可配 expect 正则)；image 状态图；
+#   list 列表区(rows/cols)；button 点击区(to=目标页)；back 返回区
+
+version = 1
+
+[[pages."星系列表".elements]]
+name = "anchor_galaxy_title"
+type = "anchor"
+box = [
+    0.0098,
+    0.0187,
+    0.1485,
+    0.0687,
+]
+template = "anchor_galaxy_title"
+note = "「拉格朗日银河」标题"
+
+[[pages."星图".elements]]
+name = "anchor_map_tabs"
+type = "anchor"
+box = [
+    0.55,
+    0.9163,
+    0.6641,
+    0.9625,
+]
+template = "anchor_map_tabs"
+note = "底部「前往寻宝」雷达"
+
+[[pages."星图".elements]]
+name = "btn_base"
+type = "button"
+box = [
+    0.008,
+    0.895,
+    0.075,
+    0.975,
+]
+to = "基地主界面"
+note = "左下角「基地」"
+
+[[pages."基地主界面".elements]]
+name = "anchor_base_tab"
+type = "anchor"
+box = [
+    0.4707,
+    0.9187,
+    0.5312,
+    0.975,
+]
+template = "anchor_base_tab"
+note = "底部中间「基地建设」页签"
+
+[[pages."基地主界面".elements]]
+name = "btn_base_build"
+type = "button"
+box = [
+    0.4707,
+    0.9187,
+    0.5312,
+    0.975,
+]
+to = "基地建设"
+
+[[pages."基地建设".elements]]
+name = "anchor_district"
+type = "anchor"
+box = [
+    0.0977,
+    0.74,
+    0.17,
+    0.785,
+]
+template = "anchor_district"
+note = "底部「中央区」标题：区域卡片布局独有"
+
+[[pages."基地建设".elements]]
+name = "anchor_title"
+type = "anchor"
+box = [
+    0.0031,
+    0.0112,
+    0.1172,
+    0.0656,
+]
+template = "anchor_base_title"
+note = "左上「基地建设」标题"
+
+[[pages."基地建设".elements]]
+name = "cards"
+type = "list"
+box = [
+    0.0,
+    0.775,
+    1.0,
+    0.88,
+]
+rows = 4
+cols = 3
+note = "建筑卡片：名字 + 当前/满级"
+
+[[pages."基地建设".elements]]
+name = "queue_counter"
+type = "text"
+box = [
+    0.44,
+    0.93,
+    0.56,
+    0.98,
+]
+expect = "\\d{1,2}\\s*/\\s*\\d{1,2}"
+note = "队列 0/2、1/2、2/2（待确认位置）"
+
+[[pages."建筑详情".elements]]
+name = "anchor_detail_info"
+type = "anchor"
+box = [
+    0.2879,
+    0.2219,
+    0.3149,
+    0.2519,
+]
+template = "anchor_detail_info"
+note = "左侧面板右上「i」按钮"
+
+[[pages."建筑详情".elements]]
+name = "btn_level"
+type = "button"
+box = [
+    0.15,
+    0.6,
+    0.3,
+    0.66,
+]
+to = "建筑详情"
+note = "橙色「升级 / 建造」"
+
+[[pages."建筑详情".elements]]
+name = "btn_enhance"
+type = "button"
+box = [
+    0.5,
+    0.9,
+    0.62,
+    0.962,
+]
+to = "建筑详情"
+note = "橙色「强化」"
+
+[[pages."建筑详情".elements]]
+name = "back_to_cards"
+type = "back"
+box = [
+    0.9398,
+    0.0231,
+    0.982,
+    0.0644,
+]
+to = "基地建设"
+note = "右上收起：回建筑列表"
+
+[[pages."一键升级面板".elements]]
+name = "anchor_base_first"
+type = "anchor"
+box = [
+    0.507,
+    0.7013,
+    0.614,
+    0.7238,
+]
+template = "anchor_base_first"
+note = "面板底部「基地升级优先」"

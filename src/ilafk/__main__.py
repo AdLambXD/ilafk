@@ -63,6 +63,12 @@ def _clicktest(argv: list[str]) -> int:
     return clicktest_main(argv)
 
 
+def _uimap(argv: list[str]) -> int:
+    from .tools.uimap_cli import main as uimap_main
+
+    return uimap_main(argv)
+
+
 def main(argv: list[str] | None = None) -> int:
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -85,6 +91,9 @@ def main(argv: list[str] | None = None) -> int:
     replay.add_argument("--box")
     clicktest = sub.add_parser("clicktest", help="输入自检（移动/点击）")
     clicktest.add_argument("--click", nargs=2, type=int, metavar=("X", "Y"))
+    uimap_cmd = sub.add_parser("uimap", help="界面地图：list / verify")
+    uimap_cmd.add_argument("action", nargs="?", default="list")
+    uimap_cmd.add_argument("--image")
 
     args = parser.parse_args(argv)
     win32.enable_dpi_awareness()
@@ -114,6 +123,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.click:
             rest = ["--click", str(args.click[0]), str(args.click[1])]
         return _clicktest(rest)
+    if args.cmd == "uimap":
+        rest = [args.action]
+        if args.image:
+            rest += ["--image", args.image]
+        return _uimap(rest)
     parser.print_help()
     return 1
 

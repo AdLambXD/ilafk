@@ -1,193 +1,749 @@
-"""图形化标定：框选区域、裁剪模板。
+"""校准中心：把界面知识变成可框选的数据。
 
-用法：
-    uv run ilafk calibrate
-操作：
-    1. 在游戏里切到目标界面
-    2. 点「重新截图」
-    3. 在图上按住左键拖出矩形
-    4. 填区域名（如 btn_onekey），点「保存区域」
-       勾选「同时裁剪为模板」会额外生成 assets/templates/btn_onekey.png
+四个页签：
+
+    页面 / 区域  框选识别基准、数据区、列表区、按钮、返回，写 assets/ui_map.toml
+    按键         点动作 → 按一下键 → 写 config/hotkeys.toml
+    诊断         当前是哪页 / 验证本页（逐区域判定 + 标注图）
+    自检         窗口 / 抓帧 / 分辨率 / DPI / OCR / 热键
+
+操作要点：
+    - 游戏里切到目标页面，按 F9（或点「抓图」）抓一帧
+    - 点「框选元素」：默认在游戏画面上直接拖（半透明层 + 放大镜），
+      叠层异常时按 F2 切到「截图上框」模式
+    - 框完在右侧选类型、起名、填目标页面，点「保存元素」
+    - 基准/状态图会自动裁模板并立刻算分数，< 0.95 会提示换一块
 """
 
 from __future__ import annotations
 
-import sys
+import logging
+import re
 import tkinter as tk
-from tkinter import messagebox
+from tkinter import messagebox, ttk
 
 import PIL.Image
 import PIL.ImageTk
 
-from ..core.capture import Capturer
+from ..core.capture import Capturer, Frame
 from ..core.config import Config
-from ..core.paths import TEMPLATES, ensure_dirs
+from ..core.ocr import OcrEngine
+from ..core.pages import PageDetector
+from ..core.paths import REPORT_DIR, TEMPLATES, UI_MAP_FILE, ensure_dirs
+from ..core.uimap import ELEMENT_TYPES, Element, UiMap
+from ..core.vision import save_png
 from ..core.window import WindowLocator
+from .overlay import pick_rect
 
-MAX_W, MAX_H = 1400, 860
+log = logging.getLogger(__name__)
+
+MAX_CANVAS_W, MAX_CANVAS_H = 1180, 720
+LEFT_W = 250
+
+TYPE_LABEL = {
+    "anchor": "识别基准",
+    "text": "数据区(OCR)",
+    "image": "状态图",
+    "list": "列表区",
+    "button": "点击区",
+    "back": "返回区",
+}
+TYPE_COLOR = {
+    "anchor": "#ffd479",
+    "text": "#59c2ff",
+    "image": "#b48cff",
+    "list": "#39d353",
+    "button": "#ff8a3d",
+    "back": "#ff5d5d",
+}
+SAFE_NAME = re.compile(r"[^0-9A-Za-z_\u4e00-\u9fff]+")
 
 
-class Calibrator:
+def _safe_name(text: str) -> str:
+    cleaned = SAFE_NAME.sub("_", text.strip()).strip("_")
+    return cleaned or "item"
+
+
+class CalibrationCenter:
     def __init__(self, root: tk.Tk, cfg: Config) -> None:
         self.root = root
         self.cfg = cfg
         window_cfg = cfg.app.get("window", {})
-        self.locator = WindowLocator(window_cfg.get("process", "infinite_lagrange_cn.exe"), window_cfg.get("title", ""))
+        self.locator = WindowLocator(
+            window_cfg.get("process", "infinite_lagrange_cn.exe"),
+            window_cfg.get("title", ""),
+        )
         self.capturer = Capturer(cfg.app.get("capture", {}).get("backends", ["printwindow", "mss"]))
-        self.frame = None
+        self.ocr = OcrEngine.instance(int(cfg.app.get("performance", {}).get("ocr_threads", 2)))
+        self.pages_old = PageDetector()
+        self.uimap = UiMap()
+        try:
+            self.uimap.load(force=True)
+        except Exception as exc:
+            messagebox.showwarning("界面地图读取失败", f"{UI_MAP_FILE}\n\n{exc}")
+
+        self.frame: Frame | None = None
+        self.game = None
+        self.photo: PIL.ImageTk.PhotoImage | None = None
         self.scale = 1.0
-        self.origin_xy = (0, 0)
-        self.start = None
-        self.rect_id = None
-        self.selection: tuple[int, int, int, int] | None = None
+        self.origin = (0, 0)
+        self.selected: Element | None = None
+        self.use_overlay = tk.BooleanVar(value=True)
+        self._drag_start: tuple[float, float] | None = None
+        self._drag_id: int | None = None
+        self._pending_box: tuple[int, int, int, int] | None = None
+        self._hotkey_action: str | None = None
 
-        self._build_ui()
-        self.refresh()
+        self._build()
+        self._refresh_pages()
+        self.root.after(200, self.refresh)
+        self.root.bind("<F9>", lambda _event: self.refresh())
+        self.root.bind("<F2>", lambda _event: self._toggle_mode())
+        self.root.bind("<Control-s>", lambda _event: self.save())
 
-    # ---------------- UI ----------------
-    def _build_ui(self) -> None:
-        self.root.title("ilafk 标定工具")
-        bar = tk.Frame(self.root, padx=8, pady=6)
-        bar.pack(fill="x")
-        tk.Button(bar, text="重新截图", command=self.refresh).pack(side="left")
-        tk.Label(bar, text="区域名").pack(side="left", padx=(12, 4))
-        self.name_var = tk.StringVar(value="btn_onekey")
-        tk.Entry(bar, textvariable=self.name_var, width=20).pack(side="left")
-        self.as_template = tk.BooleanVar(value=True)
-        tk.Checkbutton(bar, text="同时裁剪为模板", variable=self.as_template).pack(side="left", padx=8)
-        tk.Button(bar, text="保存区域", command=self.save).pack(side="left")
-        tk.Button(bar, text="仅裁剪模板", command=self.save_template_only).pack(side="left", padx=6)
-        self.info = tk.Label(self.root, text="等待截图…", anchor="w", padx=8)
-        self.info.pack(fill="x")
+    # ================= UI =================
+    def _build(self) -> None:
+        self.root.title("ilafk 校准中心")
+        self.root.geometry(f"{MAX_CANVAS_W + LEFT_W + 40}x{MAX_CANVAS_H + 220}")
 
-        self.canvas = tk.Canvas(self.root, bg="#111", width=MAX_W, height=MAX_H, cursor="crosshair")
+        notebook = ttk.Notebook(self.root)
+        notebook.pack(fill="both", expand=True, padx=6, pady=6)
+        self.tab_pages = ttk.Frame(notebook)
+        self.tab_keys = ttk.Frame(notebook)
+        self.tab_diag = ttk.Frame(notebook)
+        self.tab_self = ttk.Frame(notebook)
+        notebook.add(self.tab_pages, text="页面 / 区域")
+        notebook.add(self.tab_keys, text="按键")
+        notebook.add(self.tab_diag, text="诊断")
+        notebook.add(self.tab_self, text="自检")
+
+        self._build_pages_tab()
+        self._build_keys_tab()
+        self._build_diag_tab()
+        self._build_self_tab()
+
+        self.status = tk.StringVar(value="启动中…")
+        tk.Label(
+            self.root, textvariable=self.status, anchor="w", padx=8, pady=4,
+            bg="#101418", fg="#d7e3ee",
+        ).pack(fill="x", side="bottom")
+
+    # ---------------- 页面 / 区域 ----------------
+    def _build_pages_tab(self) -> None:
+        frame = self.tab_pages
+        bar = tk.Frame(frame)
+        bar.pack(fill="x", pady=(0, 4))
+
+        tk.Label(bar, text="页面").pack(side="left")
+        self.page_var = tk.StringVar()
+        self.page_combo = ttk.Combobox(bar, textvariable=self.page_var, width=18, state="readonly")
+        self.page_combo.pack(side="left", padx=4)
+        self.page_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_page_change())
+        tk.Button(bar, text="新建页面", command=self._new_page).pack(side="left", padx=2)
+        tk.Button(bar, text="重命名", command=self._rename_page).pack(side="left", padx=2)
+        tk.Button(bar, text="删除页面", command=self._delete_page).pack(side="left", padx=2)
+        tk.Label(bar, text="  ").pack(side="left")
+        tk.Button(bar, text="抓图 F9", command=self.refresh).pack(side="left", padx=2)
+        tk.Checkbutton(
+            bar, text="游戏上直接框 F2 切换", variable=self.use_overlay,
+            command=self._on_mode_change,
+        ).pack(side="left", padx=6)
+        tk.Button(bar, text="保存 Ctrl+S", command=self.save).pack(side="right", padx=2)
+
+        body = tk.Frame(frame)
+        body.pack(fill="both", expand=True)
+
+        left = tk.Frame(body, width=LEFT_W)
+        left.pack(side="left", fill="y")
+        left.pack_propagate(False)
+        tk.Label(left, text="元素（双击载入属性）", anchor="w").pack(fill="x")
+        self.tree = ttk.Treeview(left, columns=("type", "box"), show="tree headings", height=18)
+        self.tree.heading("#0", text="名称")
+        self.tree.heading("type", text="类型")
+        self.tree.heading("box", text="位置")
+        self.tree.column("#0", width=96)
+        self.tree.column("type", width=68)
+        self.tree.column("box", width=76)
+        self.tree.pack(fill="both", expand=True)
+        self.tree.bind("<<TreeviewSelect>>", lambda _e: self._on_tree_select())
+
+        tk.Button(left, text="框选新元素", command=self._pick_new).pack(fill="x", pady=2)
+        tk.Button(left, text="删除元素", command=self._delete_element).pack(fill="x", pady=2)
+        tk.Button(left, text="裁模板并测分", command=self._recrop_template).pack(fill="x", pady=2)
+
+        right = tk.Frame(body)
+        right.pack(side="left", fill="both", expand=True)
+        self.canvas = tk.Canvas(right, bg="#0b0e11", highlightthickness=0, cursor="crosshair")
         self.canvas.pack(fill="both", expand=True)
-        self.canvas.bind("<ButtonPress-1>", self._on_press)
-        self.canvas.bind("<B1-Motion>", self._on_drag)
-        self.canvas.bind("<ButtonRelease-1>", self._on_release)
+        self.canvas.bind("<ButtonPress-1>", self._canvas_press)
+        self.canvas.bind("<B1-Motion>", self._canvas_drag)
+        self.canvas.bind("<ButtonRelease-1>", self._canvas_release)
+        self.canvas.bind("<Configure>", lambda _e: self._redraw())
 
-        self.photo = None
+        props = tk.LabelFrame(frame, text="元素属性")
+        props.pack(fill="x", pady=(4, 0))
+        self.elem_name = tk.StringVar()
+        self.elem_type = tk.StringVar(value="anchor")
+        self.elem_expect = tk.StringVar()
+        self.elem_to = tk.StringVar()
+        self.elem_rows = tk.StringVar()
+        self.elem_cols = tk.StringVar()
+        self.elem_score = tk.StringVar(value="-")
 
-    # ---------------- 截图 ----------------
-    def refresh(self) -> None:
-        window = self.locator.find(force=True)
-        if window is None:
-            self.info.config(text="找不到游戏窗口")
+        tk.Label(props, text="名称").grid(row=0, column=0, sticky="e")
+        tk.Entry(props, textvariable=self.elem_name, width=18).grid(row=0, column=1, padx=4)
+        tk.Label(props, text="类型").grid(row=0, column=2, sticky="e")
+        ttk.Combobox(
+            props, textvariable=self.elem_type, width=14, state="readonly",
+            values=[f"{key} {TYPE_LABEL[key]}" for key in ELEMENT_TYPES],
+        ).grid(row=0, column=3, padx=4)
+        tk.Label(props, text="期望(正则)").grid(row=0, column=4, sticky="e")
+        tk.Entry(props, textvariable=self.elem_expect, width=14).grid(row=0, column=5, padx=4)
+        tk.Label(props, text="目标页面").grid(row=1, column=0, sticky="e")
+        self.to_combo = ttk.Combobox(props, textvariable=self.elem_to, width=18)
+        self.to_combo.grid(row=1, column=1, padx=4, pady=3)
+        tk.Label(props, text="行/列").grid(row=1, column=2, sticky="e")
+        tk.Entry(props, textvariable=self.elem_rows, width=4).grid(row=1, column=3, sticky="w")
+        tk.Entry(props, textvariable=self.elem_cols, width=4).grid(row=1, column=3, sticky="e")
+        tk.Label(props, text="模板分").grid(row=1, column=4, sticky="e")
+        tk.Label(props, textvariable=self.elem_score, width=10, anchor="w").grid(row=1, column=5, sticky="w")
+        tk.Button(props, text="保存元素", command=self._save_element).grid(row=1, column=6, padx=6)
+        tk.Button(props, text="验证本页", command=self._verify_current_page).grid(row=0, column=6, padx=6)
+
+    # ---------------- 按键 ----------------
+    def _build_keys_tab(self) -> None:
+        frame = self.tab_keys
+        tk.Label(
+            frame,
+            text="点一行动作，然后按一下想要的键（只在这个窗口里生效，不抢游戏按键）。",
+            anchor="w",
+        ).pack(fill="x", pady=4)
+        self.key_tree = ttk.Treeview(frame, columns=("combo",), show="tree headings", height=12)
+        self.key_tree.heading("#0", text="动作")
+        self.key_tree.heading("combo", text="当前按键")
+        self.key_tree.column("#0", width=220)
+        self.key_tree.column("combo", width=160)
+        self.key_tree.pack(fill="both", expand=True)
+        self.key_tree.bind("<<TreeviewSelect>>", lambda _e: self._select_hotkey())
+
+        bar = tk.Frame(frame)
+        bar.pack(fill="x", pady=4)
+        self.key_hint = tk.StringVar(value="")
+        tk.Label(bar, textvariable=self.key_hint, anchor="w", width=40).pack(side="left")
+        tk.Button(bar, text="保存按键", command=self._save_hotkeys).pack(side="right", padx=2)
+        self.root.bind("<KeyPress>", self._on_keypress)
+        self._load_hotkeys()
+
+    def _load_hotkeys(self) -> None:
+        self.key_tree.delete(*self.key_tree.get_children())
+        hotkeys = self.cfg.hotkeys.get("global", {}) or {}
+        for action, combo in hotkeys.items():
+            self.key_tree.insert("", "end", iid=action, text=action, values=(combo,))
+
+    def _select_hotkey(self) -> None:
+        sel = self.key_tree.selection()
+        if sel:
+            self._hotkey_action = sel[0]
+            self.key_hint.set(f"按下新按键 → {self._hotkey_action}")
+
+    def _on_keypress(self, event) -> None:
+        if self._hotkey_action is None:
             return
-        frame = self.capturer.grab(window)
+        combo = self._combo_from_event(event)
+        if not combo:
+            return
+        self.key_tree.set(self._hotkey_action, "combo", combo)
+        self.key_hint.set(f"{self._hotkey_action} = {combo}（记得保存）")
+
+    @staticmethod
+    def _combo_from_event(event) -> str | None:
+        key = event.keysym.lower()
+        if key in ("control_l", "control_r", "alt_l", "alt_r", "shift_l", "shift_r", "super_l"):
+            return None
+        mods = []
+        state = event.state
+        if state & 0x4:
+            mods.append("ctrl")
+        if state & 0x8 or state & 0x20000:
+            mods.append("alt")
+        if state & 0x1:
+            mods.append("shift")
+        return "+".join([*mods, key])
+
+    def _save_hotkeys(self) -> None:
+        data = dict(self.cfg.hotkeys or {})
+        global_cfg = dict(data.get("global", {}))
+        for action in self.key_tree.get_children():
+            global_cfg[action] = self.key_tree.set(action, "combo")
+        data["global"] = global_cfg
+        self.cfg.set("hotkeys", data)
+        self.status.set("按键已写入 config/hotkeys.toml（重启主程序生效）")
+
+    # ---------------- 诊断 ----------------
+    def _build_diag_tab(self) -> None:
+        frame = self.tab_diag
+        bar = tk.Frame(frame)
+        bar.pack(fill="x", pady=4)
+        tk.Button(bar, text="当前是哪页", command=self._diagnose_page).pack(side="left", padx=2)
+        tk.Button(bar, text="验证本页", command=self._verify_current_page).pack(side="left", padx=2)
+        tk.Label(bar, text="标注图存 reports/calib_*.png", anchor="w").pack(side="left", padx=8)
+        self.diag_text = tk.Text(frame, height=22, wrap="none")
+        self.diag_text.pack(fill="both", expand=True)
+
+    # ---------------- 自检 ----------------
+    def _build_self_tab(self) -> None:
+        frame = self.tab_self
+        bar = tk.Frame(frame)
+        bar.pack(fill="x", pady=4)
+        tk.Button(bar, text="开始自检", command=self._selftest).pack(side="left", padx=2)
+        self.self_text = tk.Text(frame, height=22, wrap="none")
+        self.self_text.pack(fill="both", expand=True)
+
+    # ================= 抓图 / 绘制 =================
+    def refresh(self) -> None:
+        self.game = self.locator.find(force=True)
+        if self.game is None:
+            self.status.set("找不到游戏窗口（先启动游戏）")
+            return
+        frame = self.capturer.grab(self.game)
         if frame is None:
-            self.info.config(text=f"抓帧失败: {self.capturer.last_error}")
+            self.status.set(f"抓帧失败：{self.capturer.last_error}")
             return
         self.frame = frame
-        image = PIL.Image.fromarray(frame.image[:, :, ::-1])
-        w, h = image.size
-        self.scale = min(MAX_W / w, MAX_H / h, 1.0)
-        self.origin_xy = ((MAX_W - int(w * self.scale)) // 2, (MAX_H - int(h * self.scale)) // 2)
-        image = image.resize((int(w * self.scale), int(h * self.scale)), PIL.Image.LANCZOS)
-        self.photo = PIL.ImageTk.PhotoImage(image)
+        self._redraw()
+        self.status.set(
+            f"已抓图 {frame.width}x{frame.height} 后端={frame.backend}　"
+            f"页面={self.page_var.get() or '（未选）'}"
+        )
+
+    def _layout(self) -> None:
+        if self.frame is None:
+            return
+        cw = max(1, self.canvas.winfo_width())
+        ch = max(1, self.canvas.winfo_height())
+        self.scale = min(cw / self.frame.width, ch / self.frame.height, 1.0)
+        w = int(self.frame.width * self.scale)
+        h = int(self.frame.height * self.scale)
+        self.origin = ((cw - w) // 2, (ch - h) // 2)
+
+    def _redraw(self) -> None:
         self.canvas.delete("all")
-        self.canvas.create_image(*self.origin_xy, anchor="nw", image=self.photo)
-        self.selection = None
-        self.info.config(
-            text=f"截图 {w}x{h} 后端={frame.backend} 缩放={self.scale:.3f}｜拖动框选后填名字保存"
-        )
+        if self.frame is None:
+            return
+        self._layout()
+        image = PIL.Image.fromarray(self.frame.image[:, :, ::-1])
+        w = int(self.frame.width * self.scale)
+        h = int(self.frame.height * self.scale)
+        resized = image.resize((max(1, w), max(1, h)), PIL.Image.LANCZOS)
+        self.photo = PIL.ImageTk.PhotoImage(resized)
+        self.canvas.create_image(*self.origin, anchor="nw", image=self.photo)
+        self._draw_elements()
 
-    # ---------------- 选框 ----------------
-    def _to_image_xy(self, cx: int, cy: int) -> tuple[int, int]:
-        x = int((cx - self.origin_xy[0]) / self.scale)
-        y = int((cy - self.origin_xy[1]) / self.scale)
+    def _draw_elements(self) -> None:
+        page = self.uimap.page(self.page_var.get())
+        if page is None or self.frame is None:
+            return
+        for element in page.elements:
+            x0, y0, x1, y1 = element.box
+            sx0 = self.origin[0] + x0 * self.frame.width * self.scale
+            sy0 = self.origin[1] + y0 * self.frame.height * self.scale
+            sx1 = self.origin[0] + x1 * self.frame.width * self.scale
+            sy1 = self.origin[1] + y1 * self.frame.height * self.scale
+            color = TYPE_COLOR.get(element.type, "#ffffff")
+            width = 3 if element is self.selected else 1
+            self.canvas.create_rectangle(sx0, sy0, sx1, sy1, outline=color, width=width)
+            self.canvas.create_text(
+                sx0, max(10, sy0 - 9), anchor="w", text=f"{element.name}",
+                fill=color, font=("Consolas", 9),
+            )
+
+    # ================= 页面操作 =================
+    def _refresh_pages(self) -> None:
+        names = list(self.uimap.pages)
+        self.page_combo["values"] = names
+        self.to_combo["values"] = names
+        if names and not self.page_var.get():
+            self.page_var.set(names[0])
+        self._refresh_tree()
+
+    def _on_page_change(self) -> None:
+        self.selected = None
+        self._refresh_tree()
+        self._redraw()
         if self.frame is not None:
-            x = max(0, min(self.frame.width - 1, x))
-            y = max(0, min(self.frame.height - 1, y))
-        return x, y
+            self.status.set(f"当前页面：{self.page_var.get()}")
 
-    def _on_press(self, event) -> None:
-        self.start = self._to_image_xy(event.x, event.y)
-        if self.rect_id is not None:
-            self.canvas.delete(self.rect_id)
-        sx = self.start[0] * self.scale + self.origin_xy[0]
-        sy = self.start[1] * self.scale + self.origin_xy[1]
-        self.rect_id = self.canvas.create_rectangle(sx, sy, sx, sy, outline="#39d353", width=2)
+    def _new_page(self) -> None:
+        name = _prompt(self.root, "新建页面", "页面名（例如：基地建设）")
+        if not name:
+            return
+        self.uimap.page(name, create=True)
+        self.page_var.set(name)
+        self._refresh_pages()
+        self.status.set(f"已新建页面「{name}」，切到游戏那页后按 F9 抓图，再框基准")
 
-    def _on_drag(self, event) -> None:
-        if self.start is None or self.rect_id is None:
+    def _rename_page(self) -> None:
+        old = self.page_var.get()
+        if not old:
             return
-        cur = self._to_image_xy(event.x, event.y)
-        sx = self.start[0] * self.scale + self.origin_xy[0]
-        sy = self.start[1] * self.scale + self.origin_xy[1]
-        ex = cur[0] * self.scale + self.origin_xy[0]
-        ey = cur[1] * self.scale + self.origin_xy[1]
-        self.canvas.coords(self.rect_id, sx, sy, ex, ey)
-        self._update_selection(cur)
+        name = _prompt(self.root, "重命名页面", "新名字", old)
+        if not name:
+            return
+        self.uimap.rename_page(old, name)
+        self.page_var.set(name)
+        self._refresh_pages()
 
-    def _on_release(self, event) -> None:
-        if self.start is None:
+    def _delete_page(self) -> None:
+        name = self.page_var.get()
+        if not name:
             return
-        self._update_selection(self._to_image_xy(event.x, event.y))
-        self.start = None
+        if not messagebox.askyesno("删除页面", f"确定删除页面「{name}」及其全部元素？"):
+            return
+        self.uimap.delete_page(name)
+        self.page_var.set("")
+        self._refresh_pages()
+        self._redraw()
 
-    def _update_selection(self, cur: tuple[int, int]) -> None:
-        if self.start is None or self.frame is None:
+    def _refresh_tree(self) -> None:
+        self.tree.delete(*self.tree.get_children())
+        page = self.uimap.page(self.page_var.get())
+        if page is None:
             return
-        x1, x2 = sorted((self.start[0], cur[0]))
-        y1, y2 = sorted((self.start[1], cur[1]))
-        if x2 - x1 < 3 or y2 - y1 < 3:
+        for element in page.elements:
+            x0, y0, x1, y1 = element.box
+            self.tree.insert(
+                "", "end", iid=element.name, text=element.name,
+                values=(element.type, f"{x1 - x0:.3f}×{y1 - y0:.3f}"),
+            )
+
+    def _on_tree_select(self) -> None:
+        sel = self.tree.selection()
+        page = self.uimap.page(self.page_var.get())
+        if not sel or page is None:
             return
-        self.selection = (x1, y1, x2, y2)
+        element = page.find(sel[0])
+        if element is None:
+            return
+        self.selected = element
+        self.elem_name.set(element.name)
+        self.elem_type.set(f"{element.type} {TYPE_LABEL.get(element.type, '')}")
+        self.elem_expect.set(element.expect or "")
+        self.elem_to.set(element.to or "")
+        self.elem_rows.set(str(element.rows or ""))
+        self.elem_cols.set(str(element.cols or ""))
+        self._update_score(element)
+        self._redraw()
+
+    def _update_score(self, element: Element) -> None:
+        if self.frame is None or not element.template:
+            self.elem_score.set("-")
+            return
+        score = self.uimap.match_element(self.frame.image, element)
+        self.elem_score.set(f"{score:.3f}")
+
+    # ================= 框选 =================
+    def _toggle_mode(self) -> None:
+        self.use_overlay.set(not self.use_overlay.get())
+        self._on_mode_change()
+
+    def _on_mode_change(self) -> None:
+        mode = "游戏画面直接框（半透明层）" if self.use_overlay.get() else "截图上框"
+        self.status.set(f"框选方式：{mode}")
+
+    def _pick_new(self) -> None:
+        page_name = self.page_var.get()
+        if not page_name:
+            messagebox.showwarning("提示", "先选一个页面（没有就点「新建页面」）")
+            return
+        if self.frame is None:
+            self.refresh()
+            if self.frame is None:
+                return
+        if self.use_overlay.get():
+            box = self._pick_overlay()
+        else:
+            self.status.set("在截图上拖一个矩形…")
+            return
+        if box is None:
+            return
+        self._add_element(page_name, box)
+
+    def _pick_overlay(self) -> tuple[int, int, int, int] | None:
+        assert self.frame is not None
+        game = self.locator.find(force=True)
+        if game is None or self.frame is None:
+            return None
+        rect = (game.origin[0], game.origin[1], self.frame.width, self.frame.height)
+        self.root.withdraw()
+        try:
+            self.root.update_idletasks()
+            return pick_rect(self.root, self.frame.image, rect)
+        except Exception as exc:  # pragma: no cover - 叠层不可用就退回截图模式
+            log.warning("叠层框选失败: %s", exc)
+            messagebox.showwarning("叠层不可用", f"已切到截图上框模式\n{exc}")
+            self.use_overlay.set(False)
+            return None
+        finally:
+            self.root.deiconify()
+
+    def _add_element(self, page_name: str, box_px: tuple[int, int, int, int]) -> None:
+        assert self.frame is not None
+        page = self.uimap.page(page_name, create=True)
+        assert page is not None
+        x0, y0, x1, y1 = box_px
         w, h = self.frame.width, self.frame.height
-        norm = (x1 / w, y1 / h, x2 / w, y2 / h)
-        self.info.config(
-            text=f"选区 px=({x1},{y1})-({x2},{y2}) 归一化=({norm[0]:.4f},{norm[1]:.4f},{norm[2]:.4f},{norm[3]:.4f})"
+        norm = (x0 / w, y0 / h, x1 / w, y1 / h)
+        kind = self.elem_type.get().split()[0] or "anchor"
+        base = _safe_name(self.elem_name.get() or f"{kind}_{len(page.elements) + 1}")
+        name = self.uimap.unique_element_name(page_name, base)
+        element = Element(name=name, type=kind, box=norm)
+        page.elements.append(element)
+        self.selected = element
+        self.elem_name.set(element.name)
+        self._refresh_tree()
+        self.tree.selection_set(element.name)
+        if element.needs_template:
+            self._crop_template(element)
+            self._update_score(element)
+        self._redraw()
+        self.status.set(f"已添加 {TYPE_LABEL.get(kind, kind)}「{name}」——填好属性后点「保存元素」")
+
+    # ================= 截图上框（兜底模式） =================
+    def _canvas_to_frame(self, cx: float, cy: float) -> tuple[int, int]:
+        assert self.frame is not None
+        fx = (cx - self.origin[0]) / max(self.scale, 1e-6)
+        fy = (cy - self.origin[1]) / max(self.scale, 1e-6)
+        return (
+            int(max(0, min(self.frame.width - 1, fx))),
+            int(max(0, min(self.frame.height - 1, fy))),
         )
 
-    # ---------------- 保存 ----------------
-    def save(self) -> None:
-        if self.selection is None or self.frame is None:
-            messagebox.showwarning("提示", "先在图上拖出一个矩形")
+    def _canvas_press(self, event) -> None:
+        if self.use_overlay.get() or self.frame is None:
             return
-        name = self.name_var.get().strip()
-        if not name:
-            messagebox.showwarning("提示", "区域名不能为空")
-            return
-        x1, y1, x2, y2 = self.selection
-        w, h = self.frame.width, self.frame.height
-        norm = [x1 / w, y1 / h, x2 / w, y2 / h]
-        template = None
-        if self.as_template.get():
-            template = f"{name}.png"
-            self._crop(x1, y1, x2, y2, template)
-        self.cfg.save_region(name, norm, template)
-        messagebox.showinfo("已保存", f"区域 {name} 已写入 assets/regions.toml" + ("\n模板已裁剪" if template else ""))
+        self._drag_start = self._canvas_to_frame(event.x, event.y)
+        if self._drag_id is not None:
+            self.canvas.delete(self._drag_id)
+        self._drag_id = self.canvas.create_rectangle(
+            event.x, event.y, event.x, event.y, outline="#39ff88", width=2
+        )
 
-    def save_template_only(self) -> None:
-        if self.selection is None:
-            messagebox.showwarning("提示", "先框选")
+    def _canvas_drag(self, event) -> None:
+        if self._drag_start is None or self._drag_id is None:
             return
-        name = self.name_var.get().strip() or "template"
-        x1, y1, x2, y2 = self.selection
-        self._crop(x1, y1, x2, y2, f"{name}.png")
-        messagebox.showinfo("已保存", f"模板 assets/templates/{name}.png")
+        self.canvas.coords(self._drag_id, *self._frame_to_canvas(self._drag_start), event.x, event.y)
 
-    def _crop(self, x1: int, y1: int, x2: int, y2: int, filename: str) -> None:
+    def _canvas_release(self, event) -> None:
+        if self._drag_start is None:
+            return
+        x0, y0 = self._drag_start
+        x1, y1 = self._canvas_to_frame(event.x, event.y)
+        self._drag_start = None
+        if abs(x1 - x0) < 3 or abs(y1 - y0) < 3:
+            return
+        self._add_element(
+            self.page_var.get(), (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+        )
+
+    def _frame_to_canvas(self, xy: tuple[int, int]) -> tuple[float, float]:
         assert self.frame is not None
-        TEMPLATES.mkdir(parents=True, exist_ok=True)
-        crop = self.frame.image[y1:y2, x1:x2]
-        PIL.Image.fromarray(crop[:, :, ::-1]).save(TEMPLATES / filename)
+        return (
+            self.origin[0] + xy[0] * self.scale,
+            self.origin[1] + xy[1] * self.scale,
+        )
 
+    # ================= 元素属性 =================
+    def _save_element(self) -> None:
+        page = self.uimap.page(self.page_var.get())
+        if page is None or self.selected is None:
+            return
+        old_name = self.selected.name
+        element = self.selected
+        element.type = self.elem_type.get().split()[0] or element.type
+        element.name = self.uimap.unique_element_name(
+            page.name, _safe_name(self.elem_name.get() or element.name), ignore=old_name
+        )
+        element.expect = self.elem_expect.get().strip() or None
+        element.to = self.elem_to.get().strip() or None
+        element.rows = int(self.elem_rows.get()) if self.elem_rows.get().strip().isdigit() else None
+        element.cols = int(self.elem_cols.get()) if self.elem_cols.get().strip().isdigit() else None
+        if element.needs_template and not element.template:
+            self._crop_template(element)
+        if old_name != element.name:
+            self.tree.delete(old_name)
+        self._refresh_tree()
+        self.tree.selection_set(element.name)
+        self._redraw()
+        self.status.set(f"元素「{element.name}」已更新（记得 Ctrl+S 存盘）")
+
+    def _delete_element(self) -> None:
+        page = self.uimap.page(self.page_var.get())
+        if page is None or self.selected is None:
+            return
+        page.elements = [e for e in page.elements if e is not self.selected]
+        self.selected = None
+        self._refresh_tree()
+        self._redraw()
+
+    def _crop_template(self, element: Element) -> None:
+        assert self.frame is not None
+        page_name = self.page_var.get()
+        x0, y0, x1, y1 = element.px(self.frame.width, self.frame.height)
+        if x1 - x0 < 3 or y1 - y0 < 3:
+            return
+        TEMPLATES.mkdir(parents=True, exist_ok=True)
+        stem = _safe_name(f"cal_{page_name}_{element.name}")
+        path = TEMPLATES / f"{stem}.png"
+        save_png(path, self.frame.image[y0:y1, x0:x1])
+        element.template = stem
+
+    def _recrop_template(self) -> None:
+        if self.selected is None or self.frame is None:
+            return
+        self._crop_template(self.selected)
+        self._update_score(self.selected)
+        self._refresh_tree()
+        score = self.elem_score.get()
+        try:
+            value = float(score)
+        except ValueError:
+            value = 0.0
+        if value and value < 0.95:
+            messagebox.showwarning(
+                "模板分数偏低",
+                f"这块匹配分只有 {value:.3f}，容易和别的界面混淆。\n"
+                "建议换一块更独特的区域（标题、图标、专用按钮）。",
+            )
+        self.status.set(f"模板已重裁：{self.selected.template}（分数 {score}）")
+
+    # ================= 保存 / 诊断 =================
+    def save(self) -> None:
+        try:
+            self.uimap.save()
+        except Exception as exc:
+            messagebox.showerror("保存失败", str(exc))
+            return
+        self.status.set(f"已保存 {UI_MAP_FILE}（{len(self.uimap.pages)} 个页面）")
+
+    def _diagnose_page(self) -> None:
+        self.refresh()
+        if self.frame is None:
+            return
+        lines = ["== ui_map 页面匹配 =="]
+        if not self.uimap.pages:
+            lines.append("（还没有页面，先去「页面 / 区域」建一个）")
+        for page, score in self.uimap.match_pages(self.frame.image):
+            lines.append(f"  {page.name:16s} {score:.3f}{'  <-- 当前' if score >= self.uimap.threshold else ''}")
+        old = self.pages_old.detect(self.frame)
+        lines.append("")
+        lines.append(f"== 旧规则 ==  {old.kind.value} {old.score:.3f}  {old.evidence}")
+        self.diag_text.delete("1.0", "end")
+        self.diag_text.insert("1.0", "\n".join(lines))
+        self.status.set("诊断完成")
+
+    def _verify_current_page(self) -> None:
+        page_name = self.page_var.get()
+        page = self.uimap.page(page_name)
+        if page is None:
+            messagebox.showwarning("提示", "先选页面")
+            return
+        if self.frame is None:
+            self.refresh()
+            if self.frame is None:
+                return
+        image = self.frame.image.copy()
+        lines = [f"== 验证页面「{page_name}」 =="]
+        ok_count = 0
+        for element in page.elements:
+            x0, y0, x1, y1 = element.px(self.frame.width, self.frame.height)
+            color = (0, 200, 255)
+            detail = ""
+            good = False
+            if element.type in ("anchor", "image"):
+                score = self.uimap.match_element(image, element)
+                detail = f"匹配 {score:.3f}"
+                good = score >= self.uimap.threshold
+            elif element.type == "text":
+                texts, matched = self.uimap.read_text(self.frame, element, self.ocr)
+                read_as = "/".join(texts)[:40]
+                verdict = "OK" if matched else "不符"
+                detail = f"读作 {read_as!r} expect={element.expect or '-'} -> {verdict}"
+                good = matched
+            elif element.type == "list":
+                detail = f"rows={element.rows} cols={element.cols}"
+                good = True
+            else:
+                detail = f"-> {element.to or '（未填目标页）'}"
+                good = bool(element.to)
+            color = (80, 220, 120) if good else (60, 60, 240)
+            if good:
+                ok_count += 1
+            mark = "OK " if good else "BAD"
+            lines.append(f"  {mark} {element.name:20s} {element.type:6s} {detail}")
+            import cv2
+
+            cv2.rectangle(image, (x0, y0), (x1, y1), color, 2)
+            cv2.putText(
+                image, f"{element.name}", (x0, max(12, y0 - 4)),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1, cv2.LINE_AA,
+            )
+        path = REPORT_DIR / f"calib_{_safe_name(page_name)}.png"
+        save_png(path, image)
+        lines.append(f"\n{ok_count}/{len(page.elements)} 通过　标注图: {path}")
+        self.diag_text.delete("1.0", "end")
+        self.diag_text.insert("1.0", "\n".join(lines))
+        self.status.set(f"验证完成：{ok_count}/{len(page.elements)} 通过")
+
+    # ================= 自检 =================
+    def _selftest(self) -> None:
+        lines: list[str] = []
+        game = self.locator.find(force=True)
+        lines.append(f"窗口: {game if game else '未找到'}")
+        if game:
+            lines.append(
+                f"  尺寸={game.size} 原点={game.origin} DPI={game.dpi} "
+                f"前台={game.is_foreground} 最小化={game.is_minimized}"
+            )
+        for names in (["printwindow"], ["mss"], ["dxgi"]):
+            cap = Capturer(names)
+            frame = cap.grab(game) if game else None
+            if frame is None:
+                lines.append(f"抓帧 {names[0]:12s}: 失败 {cap.last_error}")
+            else:
+                lines.append(
+                    f"抓帧 {names[0]:12s}: OK {frame.width}x{frame.height} "
+                    f"均值={frame.image.mean():.1f} std={frame.image.std():.1f}"
+                )
+            cap.close()
+        lines.append(f"OCR: {'可用' if self.ocr.enabled else '不可用'} 线程={self.ocr.threads}")
+        lines.append(f"热键: {self.cfg.hotkeys.get('global', {})}")
+        lines.append(f"ui_map: {UI_MAP_FILE} 页面 {len(self.uimap.pages)} 个")
+        self.self_text.delete("1.0", "end")
+        self.self_text.insert("1.0", "\n".join(lines))
+        self.status.set("自检完成")
+
+    # ================= 收尾 =================
     def close(self) -> None:
         self.capturer.close()
         self.root.destroy()
+
+
+def _prompt(root: tk.Tk, title: str, label: str, initial: str = "") -> str | None:
+    from tkinter import simpledialog
+
+    value = simpledialog.askstring(title, label, initialvalue=initial, parent=root)
+    return value.strip() if value else None
 
 
 def main() -> int:
     ensure_dirs()
     cfg = Config()
     root = tk.Tk()
-    app = Calibrator(root, cfg)
+    app = CalibrationCenter(root, cfg)
     root.protocol("WM_DELETE_WINDOW", app.close)
     root.mainloop()
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

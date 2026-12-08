@@ -11,6 +11,7 @@ CONFIG_DIR = ROOT / "config"
 ASSETS = ROOT / "assets"
 TEMPLATES = ASSETS / "templates"
 REGIONS_FILE = ASSETS / "regions.toml"
+UI_MAP_FILE = ASSETS / "ui_map.toml"
 
 LOG_DIR = ROOT / "logs"
 DATA_DIR = ROOT / "data"

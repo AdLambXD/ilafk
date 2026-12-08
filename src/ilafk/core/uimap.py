@@ -1,0 +1,294 @@
+"""界面地图：页面、区域、按钮跳转全部来自 assets/ui_map.toml。
+
+设计目标：**界面知识不再散落在代码里**。
+每个页面由若干「元素」描述：
+
+    anchor  识别基准：模板匹配命中就算在这一页（可多个，任一命中即可）
+    text    数据区：OCR 读文字，可带正则校验（如队列 1/2）
+    image   状态图：模板匹配读"亮/灰、勾没勾"
+    list    列表区：整块框选，按 y 分行、按 x 分列，给卡片识别用
+    button  点击区：点了会到 to 指定的页面
+    back    返回区：同上，语义上表示"回上一页"
+
+文件由校准中心生成，也可以手改。坐标全部是归一化（0~1，相对游戏客户区），
+换分辨率不用重标。
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import tomli_w
+
+from .paths import TEMPLATES, UI_MAP_FILE
+from .vision import TemplateCache, find_best
+
+log = logging.getLogger(__name__)
+
+ELEMENT_TYPES = ("anchor", "text", "image", "list", "button", "back")
+
+# 页面认定的最低分（锚点模板分）
+PAGE_THRESHOLD = 0.85
+
+HEADER = (
+    "# 界面地图：由 `uv run ilafk calibrate` 生成，也可以手改。\n"
+    "# 坐标是归一化 0~1（相对游戏客户区），换分辨率不用重标。\n"
+    "# type: anchor / text / image / list / button / back\n"
+    "#   anchor 识别基准；text 数据区(可配 expect 正则)；image 状态图；\n"
+    "#   list 列表区(rows/cols)；button 点击区(to=目标页)；back 返回区\n"
+)
+
+
+class UiMapError(Exception):
+    """地图结构不合法。"""
+
+
+@dataclass
+class Element:
+    name: str
+    type: str
+    box: tuple[float, float, float, float]
+    template: str | None = None
+    expect: str | None = None
+    to: str | None = None
+    rows: int | None = None
+    cols: int | None = None
+    note: str | None = None
+
+    # ---------------- 坐标 ----------------
+    def px(self, width: int, height: int) -> tuple[int, int, int, int]:
+        x0, y0, x1, y1 = self.box
+        return (
+            int(x0 * width),
+            int(y0 * height),
+            int(x1 * width),
+            int(y1 * height),
+        )
+
+    def center(self, width: int, height: int) -> tuple[int, int]:
+        x0, y0, x1, y1 = self.px(width, height)
+        return (x0 + x1) // 2, (y0 + y1) // 2
+
+    def expanded(self, width: int, height: int, pad: float = 0.12) -> tuple[int, int, int, int]:
+        """搜索区：把框放大一点，容忍轻微偏移。"""
+        x0, y0, x1, y1 = self.box
+        pad_x = (x1 - x0) * pad
+        pad_y = (y1 - y0) * pad
+        return (
+            int(max(0.0, x0 - pad_x) * width),
+            int(max(0.0, y0 - pad_y) * height),
+            int(min(1.0, x1 + pad_x) * width),
+            int(min(1.0, y1 + pad_y) * height),
+        )
+
+    @property
+    def clickable(self) -> bool:
+        return self.type in ("button", "back")
+
+    @property
+    def needs_template(self) -> bool:
+        return self.type in ("anchor", "image")
+
+
+@dataclass
+class PageMap:
+    name: str
+    elements: list[Element] = field(default_factory=list)
+
+    def of_type(self, *kinds: str) -> list[Element]:
+        return [element for element in self.elements if element.type in kinds]
+
+    def find(self, name: str) -> Element | None:
+        for element in self.elements:
+            if element.name == name:
+                return element
+        return None
+
+    @property
+    def anchors(self) -> list[Element]:
+        return self.of_type("anchor")
+
+
+@dataclass
+class ElementHit:
+    page: str
+    element: Element
+    score: float
+
+
+class UiMap:
+    """ui_map.toml 的读写 + 页面识别。"""
+
+    def __init__(self, path: Path | None = None) -> None:
+        self.path = path or UI_MAP_FILE
+        self.pages: dict[str, PageMap] = {}
+        self.cache = TemplateCache(TEMPLATES)
+        self.threshold = PAGE_THRESHOLD
+        self._mtime = 0.0
+
+    # ---------------- 读写 ----------------
+    def load(self, force: bool = False) -> None:
+        if not self.path.exists():
+            self.pages = {}
+            return
+        try:
+            mtime = self.path.stat().st_mtime
+        except OSError:
+            return
+        if not force and mtime == self._mtime:
+            return
+        with self.path.open("rb") as fh:
+            data = tomllib.load(fh)
+        pages: dict[str, PageMap] = {}
+        for page_name, page_data in (data.get("pages") or {}).items():
+            page = PageMap(name=str(page_name))
+            for raw in page_data.get("elements") or []:
+                try:
+                    page.elements.append(self._element_from_dict(raw))
+                except (KeyError, TypeError, ValueError) as exc:
+                    raise UiMapError(f"页面「{page_name}」有元素不合法: {exc}") from exc
+            pages[str(page_name)] = page
+        self.pages = pages
+        self._mtime = mtime
+
+    def save(self) -> None:
+        data: dict = {"version": 1, "pages": {}}
+        for page in self.pages.values():
+            entries = []
+            for element in page.elements:
+                entry: dict = {
+                    "name": element.name,
+                    "type": element.type,
+                    "box": [round(v, 6) for v in element.box],
+                }
+                if element.template:
+                    entry["template"] = element.template
+                if element.expect:
+                    entry["expect"] = element.expect
+                if element.to:
+                    entry["to"] = element.to
+                if element.rows:
+                    entry["rows"] = int(element.rows)
+                if element.cols:
+                    entry["cols"] = int(element.cols)
+                if element.note:
+                    entry["note"] = element.note
+                entries.append(entry)
+            data["pages"][page.name] = {"elements": entries}
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.path.open("wb") as fh:
+            tomli_w.dump(data, fh)
+        # tomli_w 不写注释，手动补一段头注释，方便手改
+        body = self.path.read_text(encoding="utf-8")
+        self.path.write_text(HEADER + "\n" + body, encoding="utf-8")
+        self._mtime = self.path.stat().st_mtime
+
+    def _element_from_dict(self, raw: dict) -> Element:
+        name = str(raw["name"])
+        kind = str(raw["type"])
+        if kind not in ELEMENT_TYPES:
+            raise ValueError(f"未知类型 {kind}（可选 {', '.join(ELEMENT_TYPES)}）")
+        box = tuple(float(v) for v in raw["box"])
+        if len(box) != 4:
+            raise ValueError(f"box 需要 4 个数字: {raw['box']}")
+        x0, y0, x1, y1 = box
+        if not (0.0 <= x0 < x1 <= 1.0 and 0.0 <= y0 < y1 <= 1.0):
+            raise ValueError(f"box 超出 0~1 或顺序不对: {raw['box']}")
+        return Element(
+            name=name,
+            type=kind,
+            box=(x0, y0, x1, y1),  # type: ignore[arg-type]
+            template=raw.get("template"),
+            expect=raw.get("expect"),
+            to=raw.get("to"),
+            rows=int(raw["rows"]) if raw.get("rows") else None,
+            cols=int(raw["cols"]) if raw.get("cols") else None,
+            note=raw.get("note"),
+        )
+
+    # ---------------- 编辑辅助 ----------------
+    def page(self, name: str, create: bool = False) -> PageMap | None:
+        if name not in self.pages and create:
+            self.pages[name] = PageMap(name=name)
+        return self.pages.get(name)
+
+    def rename_page(self, old: str, new: str) -> None:
+        if old not in self.pages or old == new or not new.strip():
+            return
+        page = self.pages.pop(old)
+        page.name = new
+        self.pages[new] = page
+
+    def delete_page(self, name: str) -> None:
+        self.pages.pop(name, None)
+
+    def unique_element_name(self, page_name: str, base: str, ignore: str | None = None) -> str:
+        page = self.page(page_name)
+        if page is None:
+            return base
+        names = {element.name for element in page.elements if element.name != ignore}
+        if base not in names:
+            return base
+        index = 2
+        while f"{base}_{index}" in names:
+            index += 1
+        return f"{base}_{index}"
+
+    # ---------------- 识别 ----------------
+    def match_pages(self, image) -> list[tuple[PageMap, float]]:
+        """每个页面的分数 = 锚点最高分；按分数降序。"""
+        results: list[tuple[PageMap, float]] = []
+        for page in self.pages.values():
+            best = 0.0
+            for anchor in page.anchors:
+                score = self.match_element(image, anchor)
+                best = max(best, score)
+            results.append((page, best))
+        results.sort(key=lambda item: item[1], reverse=True)
+        return results
+
+    def detect(self, image) -> tuple[PageMap | None, float]:
+        for page, score in self.match_pages(image):
+            if score >= self.threshold:
+                return page, score
+        return None, 0.0
+
+    def match_element(self, image, element: Element) -> float:
+        """锚点/状态图的模板匹配分；没有模板就是 0。"""
+        if not element.template:
+            return 0.0
+        template = self.cache.get(element.template, 0.5)
+        if template is None:
+            return 0.0
+        height, width = image.shape[:2]
+        box = element.expanded(width, height, pad=0.15)
+        match = find_best(image, template.image, 0.3, region=box)
+        return match.score if match else 0.0
+
+    # ---------------- 页面内的元素 ----------------
+    def read_text(self, frame, element: Element, ocr, min_score: float = 0.45):
+        """OCR 读一个 text 元素，返回 (文字列表, 是否匹配 expect)。"""
+        height, width = frame.image.shape[:2]
+        x0, y0, x1, y1 = element.px(width, height)
+        roi = frame.image[y0:y1, x0:x1]
+        if roi.size == 0:
+            return [], False
+        import cv2
+
+        big = cv2.resize(roi, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
+        items = ocr.read(big, min_score=min_score)
+        texts = [item.text for item in items]
+        if not element.expect:
+            return texts, bool(texts)
+        pattern = re.compile(element.expect)
+        joined = "".join(texts)
+        ok = bool(pattern.search(joined)) or any(pattern.search(text) for text in texts)
+        return texts, ok
+
+    def buttons(self, page_name: str) -> list[Element]:
+        page = self.page(page_name)
+        return page.of_type("button", "back") if page else []
