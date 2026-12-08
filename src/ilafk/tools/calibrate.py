@@ -94,6 +94,7 @@ class CalibrationCenter:
         self._drag_start: tuple[float, float] | None = None
         self._drag_id: int | None = None
         self._pending_box: tuple[int, int, int, int] | None = None
+        self._repick_target: Element | None = None
         self._hotkey_action: str | None = None
 
         self._build()
@@ -237,6 +238,7 @@ class CalibrationCenter:
         self.tree.bind("<<TreeviewSelect>>", lambda _e: self._on_tree_select())
 
         tk.Button(left, text="框选新元素", command=self._pick_new).pack(fill="x", pady=2)
+        tk.Button(left, text="重框选中元素", command=self._repick_selected).pack(fill="x", pady=2)
         tk.Button(left, text="删除元素", command=self._delete_element).pack(fill="x", pady=2)
         tk.Button(left, text="裁模板并测分", command=self._recrop_template).pack(fill="x", pady=2)
 
@@ -574,6 +576,37 @@ class CalibrationCenter:
         finally:
             self.root.deiconify()
 
+    def _repick_selected(self) -> None:
+        """只改选中元素的框，名字/类型/跳转都不变 —— 微调用。"""
+        if self.selected is None:
+            messagebox.showwarning("提示", "先在左侧列表里选一个元素")
+            return
+        if self.frame is None:
+            self.refresh(manual=True)
+            if self.frame is None:
+                return
+        if self.use_overlay.get():
+            box = self._pick_overlay()
+            if box is not None:
+                self._apply_box(self.selected, box)
+            return
+        self._repick_target = self.selected
+        self.status.set(f"在截图上拖一个新框，替换「{self.selected.name}」")
+
+    def _apply_box(self, element: Element, box_px: tuple[int, int, int, int]) -> None:
+        assert self.frame is not None
+        x0, y0, x1, y1 = box_px
+        w, h = self.frame.width, self.frame.height
+        element.box = (x0 / w, y0 / h, x1 / w, y1 / h)
+        if element.needs_template:
+            self._crop_template(element)
+            self._update_score(element)
+        self._refresh_tree()
+        self.tree.selection_set(element.name)
+        self._redraw()
+        self._autosave()
+        self.status.set(f"已重框「{element.name}」")
+
     def _add_element(self, page_name: str, box_px: tuple[int, int, int, int]) -> None:
         assert self.frame is not None
         page = self.uimap.page(page_name, create=True)
@@ -642,9 +675,13 @@ class CalibrationCenter:
         self._drag_start = None
         if abs(x1 - x0) < 3 or abs(y1 - y0) < 3:
             return
-        self._add_element(
-            self.page_var.get(), (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
-        )
+        box = (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+        if self._repick_target is not None:
+            target = self._repick_target
+            self._repick_target = None
+            self._apply_box(target, box)
+            return
+        self._add_element(self.page_var.get(), box)
 
     def _frame_to_canvas(self, xy: tuple[int, int]) -> tuple[float, float]:
         assert self.frame is not None
