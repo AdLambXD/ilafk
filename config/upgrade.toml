@@ -23,6 +23,18 @@ snapshot_cooldown_s = 300
 # 绝不点任何付费/加速入口（app.toml 里还有坐标黑名单兜底）
 never_click_money = true
 
+[strategy]
+# 没有「一键升级」的账号（底部是区域建筑卡片）走这条：点卡片 → 点「强化」。
+# 强化会消耗资源，这是你要的「有资源就点满」。
+enhance = true
+# 每进一次建筑详情最多点几下强化（防止卡住时狂点）
+enhance_max_per_cycle = 12
+# 连续几个建筑都强化不动（建造中 / 资源不足）就判定"资源见底"，歇多久
+enhance_idle_buildings = 3
+enhance_wait_s = 1200
+# 一个建筑点过之后多久再回头看（等级升级建造要时间，先按 1 小时）
+skip_ttl_s = 3600
+
 [upgrades]
 # 保护名单：模糊匹配，永不自动升级
 locked_buildings = []

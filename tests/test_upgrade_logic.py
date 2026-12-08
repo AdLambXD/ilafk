@@ -9,8 +9,10 @@ from __future__ import annotations
 import pytest
 
 from ilafk.modules.upgrade import (
+    Card,
     Step,
     View,
+    choose_card,
     decide,
     parse_queue_text,
     queue_is_full,
@@ -55,10 +57,12 @@ def test_queue_is_full_is_tri_state():
         (View.BUILD_LIST, (1, 2), Step.OPEN_PANEL),
         (View.BUILD_LIST, (0, 2), Step.OPEN_PANEL),
         (View.BUILD_LIST, None, Step.OPEN_PANEL),
-        # 只有区域建筑卡片（本账号没有一键升级）：底部坐标是卡片，永远不点
-        (View.LIST_NO_ONEKEY, (2, 2), Step.WAIT_NO_ONEKEY),
-        (View.LIST_NO_ONEKEY, (1, 2), Step.WAIT_NO_ONEKEY),
-        (View.LIST_NO_ONEKEY, None, Step.WAIT_NO_ONEKEY),
+        # 只有区域建筑卡片（本账号没有一键升级）：点卡片进详情
+        (View.LIST_NO_ONEKEY, (2, 2), Step.OPEN_BUILDING),
+        (View.LIST_NO_ONEKEY, (1, 2), Step.OPEN_BUILDING),
+        (View.LIST_NO_ONEKEY, None, Step.OPEN_BUILDING),
+        # 建筑详情：点强化
+        (View.DETAIL, None, Step.ENHANCE),
         # 全景：满就等，不满就展开列表
         (View.BASE_3D, (2, 2), Step.WAIT_FULL),
         (View.BASE_3D, (1, 2), Step.EXPAND_LIST),
@@ -75,9 +79,56 @@ def test_decide(view, queue, expected):
     assert decide(view, queue) == expected
 
 
+@pytest.mark.parametrize(
+    "view,expected",
+    [
+        (View.LIST_NO_ONEKEY, Step.WAIT_NO_ONEKEY),
+        (View.DETAIL, Step.LEAVE_DETAIL),
+    ],
+)
+def test_decide_with_enhance_disabled(view, expected):
+    """关掉逐建筑强化后，这两种视图都不许点建筑/强化。"""
+    assert decide(view, None, enhance=False) == expected
+
+
 def test_full_queue_never_leads_to_clicking_upgrade():
     """回归：队列满时任何视图都不允许出现 OPEN_PANEL。"""
     for view in View:
         if view is View.PANEL:
             continue
         assert decide(view, (2, 2)) is not Step.OPEN_PANEL
+
+
+def test_card_upgradable_when_level_unknown():
+    assert Card("未知建筑", 0, 0).upgradable is True
+    assert Card("满级建筑", 0, 0, cur=4, total=4).upgradable is False
+    assert Card("可升建筑", 0, 0, cur=2, total=4).upgradable is True
+    assert Card("满级建筑", 0, 0, cur=4, total=4).label == "满级建筑 4/4"
+
+
+def test_choose_card_order_skip_locked_targets():
+    cards = [
+        Card("贸易管理中心", 100, 100, cur=1, total=1),
+        Card("通用港口2", 200, 200, cur=2, total=4),
+        Card("综合工厂", 300, 300, cur=3, total=3),
+        Card("维护设备", 400, 400, cur=0, total=3),
+    ]
+    # 默认：按视觉顺序挑第一张能升的（贸易管理中心已满级）
+    assert choose_card(cards).name == "通用港口2"
+    # 路线优先
+    assert choose_card(cards, order=["维护设备", "通用港口2"]).name == "维护设备"
+    # 跳过的、锁定的不点
+    assert choose_card(cards, skip={"通用港口2"}).name == "维护设备"
+    assert choose_card(cards, locked=["维护设备"], skip={"综合工厂"}).name == "通用港口2"
+    # 严格模式：路线没命中就不点；非严格模式回退到第一张能升的
+    assert choose_card(cards, order=["不存在的建筑"], strict=True) is None
+    assert choose_card(cards, order=["不存在的建筑"]).name == "通用港口2"
+    # 到目标等级不再点
+    assert (
+        choose_card(
+            cards,
+            targets={"通用港口2": 2},
+            skip={"维护设备", "综合工厂", "贸易管理中心"},
+        )
+        is None
+    )

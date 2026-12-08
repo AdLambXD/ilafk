@@ -50,6 +50,11 @@ R_TAB = "btn_base_tab"
 R_COLLAPSE = "btn_collapse"
 R_QUEUE = "queue_counter"          # 底部队列计数（0/2、1/2、2/2），需真机标定
 R_DISTRICTS = "district_strip"     # 底部「中央区/港区/工业区」标题条
+R_CARDS = "card_area"              # 底部建筑卡片（名字 + 等级）
+R_ENHANCE = "btn_enhance"          # 建筑详情里底部的橙色「强化」
+R_DETAIL_PANEL = "detail_panel"    # 建筑详情左侧信息面板（标题/等级/属性）
+
+DISTRICT_WORDS = ("中央区", "港区", "工业区")
 
 PANEL_THRESHOLD = 0.80
 ONEKEY_THRESHOLD = 0.85
@@ -61,6 +66,7 @@ class View(StrEnum):
     PANEL = "面板"
     BUILD_LIST = "建筑列表"        # 右上「一键升级」
     LIST_NO_ONEKEY = "建筑列表(无一键升级)"  # 只有底部区域卡片：本账号的布局
+    DETAIL = "建筑详情"            # 点卡片进去的那一屏，底部有「强化」
     BASE_3D = "基地全景"           # 3D 基地 + 底部区域条，显示队列倒计时
     BASE_MAIN = "基地主界面"       # 只有底部页签
     OTHER = "其它"
@@ -73,9 +79,36 @@ class Step(StrEnum):
     OPEN_PANEL = "点一键升级"
     EXPAND_LIST = "展开建筑列表"
     COLLAPSE = "收起回全景"
+    OPEN_BUILDING = "点建筑卡片"
+    ENHANCE = "点强化"
+    LEAVE_DETAIL = "退出建筑详情"
     WAIT_FULL = "队列满，等"
     WAIT_NO_ONEKEY = "本账号没有一键升级，不动"
     WAIT = "等"
+
+
+@dataclass
+class Card:
+    """底部区域条里的一张建筑卡片。"""
+
+    name: str
+    cx: int
+    cy: int
+    cur: int | None = None       # 当前等级
+    total: int | None = None     # 满级
+
+    @property
+    def upgradable(self) -> bool:
+        # 读不到等级时按"能升"处理：宁可点进去看一眼，也别把能升的漏掉
+        if self.cur is None or self.total is None:
+            return True
+        return self.cur < self.total
+
+    @property
+    def label(self) -> str:
+        if self.cur is None or self.total is None:
+            return self.name
+        return f"{self.name} {self.cur}/{self.total}"
 
 
 _QUEUE_RE = re.compile(r"(\d{1,2})\s*[/／|]\s*(\d{1,2})")
@@ -99,11 +132,65 @@ def queue_is_full(queue: tuple[int, int] | None) -> bool | None:
     return queue[0] >= queue[1]
 
 
-def decide(view: View, queue: tuple[int, int] | None) -> Step:
+def choose_card(
+    cards: list[Card],
+    order: list[str] | tuple[str, ...] = (),
+    locked: list[str] | tuple[str, ...] = (),
+    skip: set[str] | None = None,
+    strict: bool = False,
+    targets: dict[str, int] | None = None,
+) -> Card | None:
+    """从卡片里挑这一轮要点的那张。
+
+    - order 有内容时按顺序优先（模糊匹配：互相包含即算命中）
+    - locked 里的建筑永不点
+    - skip 是本轮已经试过打不动的建筑（建造中 / 没资源）
+    - targets 是「名字 -> 目标等级」，到了目标等级的卡片不再点（0 = 不限）
+    - strict=True 时 order 没命中就不点；默认 strict=False 回退到「第一张能升的」
+    """
+    skip = skip or set()
+    targets = targets or {}
+
+    def reached_target(card: Card) -> bool:
+        for want, level in targets.items():
+            if not (want in card.name or card.name in want):
+                continue
+            if level > 0 and card.cur is not None and card.cur >= level:
+                return True
+        return False
+
+    usable = [
+        card
+        for card in cards
+        if card.name not in skip
+        and not any(word in card.name or card.name in word for word in locked)
+        and not reached_target(card)
+    ]
+    if order:
+        for want in order:
+            for card in usable:
+                if want in card.name or card.name in want:
+                    return card
+        if strict:
+            return None
+
+    # 等级读得到的优先（读不到的可能是满级建筑，比如贸易管理中心 1/1 的
+    # 小字 OCR 经常认不出），这样不会一开始就点进满级建筑里空转。
+    known = [card for card in usable if card.cur is not None and card.total is not None and card.upgradable]
+    if known:
+        return known[0]
+    unknown = [card for card in usable if card.cur is None or card.total is None]
+    if unknown:
+        return unknown[0]
+    return None
+
+
+def decide(view: View, queue: tuple[int, int] | None, *, enhance: bool = True) -> Step:
     """纯决策：知道视图和队列占用后，这一轮该做什么。
 
     队列读不到（None）时按「不空」处理：先去列表视图试一次，
     试不出结果再退避——宁可少升一次，也不空转点按钮。
+    enhance=False 时不会点任何建筑。
     """
     full = queue_is_full(queue)
     if view is View.PANEL:
@@ -113,7 +200,9 @@ def decide(view: View, queue: tuple[int, int] | None) -> Step:
     if view is View.LIST_NO_ONEKEY:
         # 只有「区域建筑卡片」的布局：底部那个坐标是建筑卡片，
         # 点下去会进建筑详情，绝不能当成「展开列表」的页签。
-        return Step.WAIT_NO_ONEKEY
+        return Step.OPEN_BUILDING if enhance else Step.WAIT_NO_ONEKEY
+    if view is View.DETAIL:
+        return Step.ENHANCE if enhance else Step.LEAVE_DETAIL
     if view is View.BASE_3D:
         return Step.WAIT_FULL if full else Step.EXPAND_LIST
     if view is View.BASE_MAIN:
@@ -148,6 +237,18 @@ class UpgradeModule(Module):
         self.wait_full_s = float(module_cfg.get("wait_full_s", 240))
         self.fail_snapshot = bool(module_cfg.get("fail_snapshot", True))
         self.snapshot_cooldown_s = float(module_cfg.get("snapshot_cooldown_s", 300))
+
+        # 逐建筑「强化」策略（没有一键升级的账号用）
+        strategy = cfg.get("strategy", {})
+        self.enhance = bool(strategy.get("enhance", True))
+        self.enhance_max_per_cycle = int(strategy.get("enhance_max_per_cycle", 12))
+        self.enhance_idle_buildings = int(strategy.get("enhance_idle_buildings", 3))
+        self.enhance_wait_s = float(strategy.get("enhance_wait_s", 1200))
+        self.skip_ttl_s = float(strategy.get("skip_ttl_s", 3600))
+        self._skip: dict[str, float] = {}
+        self._idle_streak = 0
+        self._last_card: str | None = None
+        self._enhance_count = 0
 
         self.ticker = Ticker(self.interval, jitter=0.35, backoff_factor=1.7, backoff_max=600.0)
         self._rng = random.Random()
@@ -202,7 +303,7 @@ class UpgradeModule(Module):
             return Outcome()
 
         self._queue = self._read_queue(frame)
-        step = decide(self._view, self._queue)
+        step = decide(self._view, self._queue, enhance=self.enhance)
         return self._run_step(step, window, frame)
 
     # ---------------- 视图判断 ----------------
@@ -222,30 +323,47 @@ class UpgradeModule(Module):
             return View.BUILD_LIST, PageKind.BASE_BUILD
         kind = self.ctx.pages.detect(frame).kind
         if kind is PageKind.BASE_BUILD:
-            # 已经是基地建设页但没有「一键升级」：
-            # 如果底部是「中央区/港区/工业区」建筑卡片，说明这是没有一键升级的账号，
-            # 底部那个坐标是卡片不是页签——绝不能点。
+            # 已经是基地建设页：三种可能
+            #   底部有区域建筑卡片 → 这是没有一键升级的账号（本账号）
+            #   左侧有「等级 x」面板 → 建筑详情
+            #   都没有 → 3D 全景（要靠底部页签展开）
             if self._bottom_cards_visible(frame):
                 return View.LIST_NO_ONEKEY, kind
+            if self._detail_panel_visible(frame):
+                return View.DETAIL, kind
             return View.BASE_3D, kind
         if kind is PageKind.BASE_MAIN:
             return View.BASE_MAIN, kind
         return View.OTHER, kind
 
-    def _bottom_cards_visible(self, frame) -> bool:
-        """底部是不是「中央区 / 港区 / 工业区」建筑卡片条。"""
-        box = self.region_px(R_DISTRICTS, frame.width, frame.height)
+    def _ocr_region(self, frame, region_name: str, scale: float = 1.6):
+        box = self.region_px(region_name, frame.width, frame.height)
         if box is None:
-            return False
+            return None
+        import cv2
+
         x1, y1, x2, y2 = box
         roi = frame.image[y1:y2, x1:x2]
         if roi.size == 0:
-            return False
-        import cv2
+            return None
+        big = cv2.resize(roi, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+        return (x1, y1, scale, self.ctx.ocr.read(big, min_score=0.5))
 
-        big = cv2.resize(roi, None, fx=1.6, fy=1.6, interpolation=cv2.INTER_CUBIC)
-        joined = "".join(item.text for item in self.ctx.ocr.read(big, min_score=0.5))
-        return any(key in joined for key in ("中央区", "港区", "工业区"))
+    def _bottom_cards_visible(self, frame) -> bool:
+        """底部是不是「中央区 / 港区 / 工业区」建筑卡片条。"""
+        got = self._ocr_region(frame, R_DISTRICTS, scale=1.6)
+        if got is None:
+            return False
+        joined = "".join(item.text for item in got[3])
+        return any(key in joined for key in DISTRICT_WORDS)
+
+    def _detail_panel_visible(self, frame) -> bool:
+        """左侧是不是「等级 x」建筑详情面板。"""
+        got = self._ocr_region(frame, R_DETAIL_PANEL, scale=2.0)
+        if got is None:
+            return False
+        joined = "".join(item.text for item in got[3])
+        return "等级" in joined
 
     # ---------------- 执行 ----------------
     def _run_step(self, step: Step, window, frame) -> Outcome:
@@ -255,11 +373,19 @@ class UpgradeModule(Module):
             return Outcome(hold_s=wait)
 
         if step is Step.WAIT_NO_ONEKEY:
-            # 这个账号没有「一键升级」：底部是建筑卡片，不是页签。
-            # 逐建筑强化的流程还没实现，先明确报出来并按长间隔待命，绝不乱点。
-            self._set_state("本账号没有「一键升级」：底部是建筑卡片，逐建筑升级尚未接入，先不动")
-            self.note_error("没有「一键升级」的账号：自动升本暂不支持，需要走逐建筑升级")
+            # 没有「一键升级」，且逐建筑强化被配置关掉了：只报状态，不点。
+            self._set_state("本账号没有「一键升级」，逐建筑强化已关闭（strategy.enhance = false）")
             return Outcome(hold_s=600.0)
+
+        if step is Step.OPEN_BUILDING:
+            return self._open_building(window, frame)
+
+        if step is Step.ENHANCE:
+            return self._enhance_round(window, frame)
+
+        if step is Step.LEAVE_DETAIL:
+            self._leave_detail(window)
+            return Outcome(hold_s=30.0)
 
         if step is Step.EXPAND_LIST:
             return Outcome(progress=self._expand_list(window))
@@ -290,11 +416,13 @@ class UpgradeModule(Module):
         self.ctx.input.click(*center)
         time.sleep(1.6)
         frame = self.ctx.capturer.grab(window)
-        if frame is not None and self._matches(frame, TMPL_ONEKEY, R_ONEKEY, ONEKEY_THRESHOLD):
-            self._set_state("已展开建筑列表（右上有一键升级）")
-            self.log.info("已从「%s」进入建筑列表", self._view.value)
-            return True
-        self._set_state("点了「基地建设」页签但没看到一键升级，等下一轮")
+        if frame is not None:
+            view, _ = self._detect_view(frame)
+            if view in (View.BUILD_LIST, View.LIST_NO_ONEKEY, View.DETAIL):
+                self._set_state(f"已进入建设页（{view.value}）")
+                self.log.info("已从「%s」进入建设页", self._view.value)
+                return True
+        self._set_state("点了「基地建设」页签但没进建设页，等下一轮")
         return False
 
     def _collapse(self, window) -> bool:
@@ -308,6 +436,173 @@ class UpgradeModule(Module):
         self.ctx.input.click(*center)
         time.sleep(1.0)
         return True
+
+    # ---------------- 逐建筑强化（没有一键升级的账号） ----------------
+    def _active_profile(self) -> dict:
+        profiles = self.ctx.config.profiles or {}
+        name = str(profiles.get("active") or "")
+        if not name:
+            return {}
+        return (profiles.get("profiles") or {}).get(name) or {}
+
+    def _build_order(self) -> list[str]:
+        entries = self._active_profile().get("build_order") or []
+        return [str(entry.get("name", "")) for entry in entries if entry.get("name")]
+
+    def _target_levels(self) -> dict[str, int]:
+        entries = self._active_profile().get("build_order") or []
+        targets: dict[str, int] = {}
+        for entry in entries:
+            name = str(entry.get("name", ""))
+            if name:
+                targets[name] = int(entry.get("target_level", 0) or 0)
+        return targets
+
+    def _locked_buildings(self) -> list[str]:
+        locked = list(self._active_profile().get("locked_buildings") or [])
+        locked += list(((self.ctx.config.upgrade or {}).get("upgrades") or {}).get("locked_buildings") or [])
+        return [str(word) for word in locked]
+
+    def _active_skip(self) -> set[str]:
+        now = time.time()
+        self._skip = {name: ts for name, ts in self._skip.items() if now - ts < self.skip_ttl_s}
+        return set(self._skip)
+
+    def _skip_card(self, name: str) -> None:
+        if name:
+            self._skip[name] = time.time()
+
+    def _scan_cards(self, frame) -> list[Card]:
+        """OCR 底部区域条，得到「名字 + 当前/满级 + 点击坐标」。"""
+        got = self._ocr_region(frame, R_CARDS, scale=1.6)
+        if got is None:
+            return []
+        x0, y0, scale, items = got
+        names: list[tuple[str, int, int]] = []
+        levels: list[tuple[int, int, int, int]] = []
+        for item in items:
+            text = item.text.strip()
+            match = re.fullmatch(r"(\d{1,2})\s*[/／]\s*(\d{1,2})", text)
+            cx = int(item.cx / scale) + x0
+            cy = int(item.cy / scale) + y0
+            if match:
+                levels.append((cx, cy, int(match.group(1)), int(match.group(2))))
+                continue
+            if not 2 <= len(text) <= 12 or text in DISTRICT_WORDS:
+                continue
+            if not all("\u4e00" <= ch <= "\u9fff" or ch.isdigit() for ch in text):
+                continue
+            names.append((text, cx, cy))
+
+        cards: list[Card] = []
+        for text, cx, cy in names:
+            best: tuple[int, int, int] | None = None
+            for level_x, level_y, cur, total in levels:
+                if abs(level_y - cy) > 24 or level_x < cx:
+                    continue
+                distance = level_x - cx
+                if distance > 420:
+                    continue
+                if best is None or distance < best[0]:
+                    best = (distance, cur, total)
+            cards.append(
+                Card(
+                    name=text,
+                    cx=cx,
+                    cy=cy,
+                    cur=best[1] if best else None,
+                    total=best[2] if best else None,
+                )
+            )
+        # 先按行、再按列：视觉顺序和 OCR 返回顺序无关
+        cards.sort(key=lambda card: (round(card.cy / 40), card.cx))
+        return cards
+
+    def _open_building(self, window, frame) -> Outcome:
+        cards = self._scan_cards(frame)
+        if not cards:
+            self._set_state("底部没扫到建筑卡片，等下一轮")
+            return Outcome()
+        card = choose_card(
+            cards,
+            order=self._build_order(),
+            locked=self._locked_buildings(),
+            skip=self._active_skip(),
+            targets=self._target_levels(),
+        )
+        if card is None:
+            self._set_state(f"没有可点建筑（{len(cards)} 张卡片：已到目标等级/休整中）")
+            return Outcome(hold_s=self.enhance_wait_s)
+        if self.dry_run:
+            self._set_state(f"建筑列表，会点「{card.label}」（dry-run 不点）")
+            return Outcome()
+        self.ctx.input.click(card.cx, card.cy)
+        time.sleep(1.3)
+        after = self.ctx.capturer.grab(window)
+        if after is not None and self._detect_view(after)[0] is View.DETAIL:
+            self._last_card = card.name
+            self._set_state(f"已进入「{card.label}」详情")
+            return Outcome(progress=True)
+        self._set_state(f"点「{card.label}」没进详情，先跳过它")
+        self._skip_card(card.name)
+        return Outcome()
+
+    def _enhance_available(self, frame) -> bool:
+        box = self.region_px(R_ENHANCE, frame.width, frame.height)
+        if box is None:
+            return False
+        x1, y1, x2, y2 = box
+        return self._ratio(frame.image[y1:y2, x1:x2]) >= 0.05
+
+    def _enhance_round(self, window, frame) -> Outcome:
+        if self.dry_run:
+            self._set_state("建筑详情，强化可点（dry-run 不点）")
+            return Outcome()
+        clicks = 0
+        for _ in range(max(1, self.enhance_max_per_cycle)):
+            if not self._enhance_available(frame):
+                break
+            center = self.region_center(R_ENHANCE, frame.width, frame.height)
+            if center is None:
+                self.note_error("未校准 btn_enhance")
+                break
+            self.ctx.input.click(*center)
+            clicks += 1
+            time.sleep(0.45)
+            frame = self.ctx.capturer.grab(window) or frame
+        if clicks:
+            self._enhance_count += clicks
+            self._idle_streak = 0
+            self._set_state(f"已点「强化」{clicks} 次（本次运行累计 {self._enhance_count}）")
+            return Outcome(progress=True)
+        return self._give_up_card(window)
+
+    def _give_up_card(self, window) -> Outcome:
+        name = self._last_card or "?"
+        self._skip_card(name)
+        self._idle_streak += 1
+        self._leave_detail(window)
+        if self._idle_streak >= max(1, self.enhance_idle_buildings):
+            self._idle_streak = 0
+            self._set_state(
+                f"连续 {self.enhance_idle_buildings} 个建筑都强化不动（建造中/资源不足），"
+                f"歇 {self.enhance_wait_s:.0f} 秒"
+            )
+            return Outcome(hold_s=self.enhance_wait_s)
+        self._set_state(f"「{name}」强化不动（建造中或资源不足），换下一个")
+        return Outcome()
+
+    def _leave_detail(self, window) -> bool:
+        center = self.region_center(R_COLLAPSE, *window.size)
+        if center is None:
+            self.note_error("未校准 btn_collapse")
+            return False
+        self.ctx.input.click(*center)
+        time.sleep(1.0)
+        after = self.ctx.capturer.grab(window)
+        if after is None:
+            return False
+        return self._detect_view(after)[0] in (View.LIST_NO_ONEKEY, View.BUILD_LIST)
 
     # ---------------- 开面板 + 提交 ----------------
     def _open_and_submit(self, window, frame) -> Outcome:
@@ -516,7 +811,8 @@ class UpgradeModule(Module):
     def status(self) -> str:
         mode = "dry-run" if self.dry_run else "执行"
         left = max(0, self.max_per_hour - len(self._clicks))
+        extra = f"，强化 {self._enhance_count} 次" if self._enhance_count else ""
         return (
             f"升本[{mode}/{self._queue_text()}]: {self._last_state}"
-            f" | 下次 {self.ticker.next_in():.0f}s，本小时还剩 {left}/{self.max_per_hour}"
+            f" | 下次 {self.ticker.next_in():.0f}s，本小时还剩 {left}/{self.max_per_hour}{extra}"
         )
