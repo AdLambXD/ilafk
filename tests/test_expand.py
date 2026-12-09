@@ -197,6 +197,15 @@ def test_unreadable_modal_never_submits():
     assert decide(snapshot, armed=True) is ExpandAction.CLOSE_MODAL
 
 
+def test_building_modal_only_closes_never_accelerates():
+    # 已经点过扩建：面板变成倒计时 + 「加速」，只准关面板，绝不点加速
+    snapshot = snap(ExpandState.MODAL_BUILDING, duration_s=19800)
+    assert decide(snapshot, armed=True) is ExpandAction.CLOSE_MODAL
+    assert decide(snapshot, armed=False) is ExpandAction.CLOSE_MODAL
+    assert "扩建进行中" in snapshot.label
+    assert "05:30:00" in snapshot.label
+
+
 def test_normal_drags_up_when_below_max():
     assert decide(snap(ExpandState.NORMAL, 5), armed=False) is ExpandAction.DRAG_UP
 

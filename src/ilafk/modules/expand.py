@@ -109,6 +109,7 @@ class ExpandState(StrEnum):
     MODAL_UNMET = "扩建条件未满足"
     MODAL_READY = "可扩建"
     MODAL_READING = "扩建面板(条件读不出)"
+    MODAL_BUILDING = "扩建进行中"   # 已经点过扩建：面板变成倒计时 + 「加速」
     READY = "徽章已拉起"
     NORMAL = "常态"
     UNKNOWN = "未知"
@@ -158,6 +159,7 @@ class ExpandSnapshot:
     cost_have: float | None = None
     cost_need: float | None = None
     cost_red: float = 0.0           # 资源行「现有」那段的红字占比（不够时变红）
+    submit_label: str = ""          # 面板底部按钮：「扩建」= 可点，「加速」= 正在建
     modal_score: float = 0.0
 
     @property
@@ -199,6 +201,8 @@ class ExpandSnapshot:
     @property
     def label(self) -> str:
         level = f"{self.level} 本" if self.level is not None else "本数未知"
+        if self.state is ExpandState.MODAL_BUILDING:
+            return f"扩建进行中（剩余 {format_seconds(self.duration_s)}）"
         if self.state in (ExpandState.MODAL_UNMET, ExpandState.MODAL_READY, ExpandState.MODAL_READING):
             conds = "、".join(item.label for item in self.conditions) or "条件未读到"
             return f"扩建面板（{level}）：{conds}"
@@ -231,6 +235,10 @@ def decide(
     max_level = 0 表示不设上限（8 本以后继续扩）。
     """
     state = snapshot.state
+
+    if state is ExpandState.MODAL_BUILDING:
+        # 扩建已经在进行（面板变成倒计时 + 「加速」）：关掉面板就行，绝不点加速
+        return ExpandAction.CLOSE_MODAL
 
     if state is ExpandState.MODAL_UNMET:
         # 必升没到位（或资源不够）：关面板，让上层去补建筑
@@ -297,6 +305,8 @@ class Expander:
         self._last_label = ""
         self._logged = ""
         self._warned_digit_at = 0.0
+        # 扩建进行中的截止时间（墙上时间）：建完前不再去拉徽章
+        self._expand_until = 0.0
 
         store = getattr(ctx, "state", None)
         try:
@@ -306,6 +316,10 @@ class Expander:
             saved_missing = store.get("must_build") if store is not None else None
             if isinstance(saved_missing, list):
                 self.missing = [str(name) for name in saved_missing if name]
+            started = store.get("expand_submitted_at") if store is not None else None
+            duration = store.get("expand_duration_s") if store is not None else None
+            if started is not None and duration is not None:
+                self._expand_until = float(started) + float(duration)
         except Exception:  # pragma: no cover - 状态文件坏掉不影响识别
             pass
 
@@ -321,6 +335,7 @@ class Expander:
             ExpandState.MODAL_UNMET,
             ExpandState.MODAL_READY,
             ExpandState.MODAL_READING,
+            ExpandState.MODAL_BUILDING,
         )
 
     def _page(self) -> PageMap | None:
@@ -427,7 +442,12 @@ class Expander:
                 # 面板的顺序是「需要 / 现有」
                 snapshot.cost_need, snapshot.cost_have = parsed
             snapshot.cost_red = self._red_ratio(page, frame, "expand_cost")
-            if snapshot.unmet_signal:
+            # 面板底部按钮：扩建中会变成「加速」，用它区分"还没点"和"已经在建"
+            _ok, submit_label = self._text_ok(page, frame, "expand_submit")
+            snapshot.submit_label = submit_label.strip()
+            if "加速" in snapshot.submit_label:
+                snapshot.state = ExpandState.MODAL_BUILDING
+            elif snapshot.unmet_signal:
                 snapshot.state = ExpandState.MODAL_UNMET
             elif snapshot.conditions_ok:
                 snapshot.state = ExpandState.MODAL_READY
@@ -491,6 +511,14 @@ class Expander:
 
         snapshot = snapshot or self.inspect(frame)
         self.last_snapshot = snapshot
+        left = self._expand_until - time.time()
+        if left > 0 and snapshot.state is not ExpandState.MODAL_BUILDING:
+            # 扩建正在建（5.5 小时那种）：别再去拉徽章/开面板，等它建完
+            return ExpandResult(
+                ExpandAction.WAIT,
+                snapshot,
+                message=f"扩建进行中，剩 {format_seconds(int(left))}，等它建完",
+            )
         action = decide(snapshot, armed=self.armed, allow=self.allow, max_level=self.max_level)
         result = self._execute(action, snapshot, window, frame)
         self.last_snapshot = result.snapshot
@@ -539,6 +567,30 @@ class Expander:
             return self._blocked(action, state, f"点徽章后没出现扩建面板（{state.label}），已复位")
 
         if action is ExpandAction.CLOSE_MODAL:
+            if snapshot.state is ExpandState.MODAL_BUILDING:
+                # 扩建已经在建：记录剩余时间，关面板、收徽章，建完前不再碰
+                remaining = snapshot.duration_s
+                if self.dry_run:
+                    return ExpandResult(
+                        action, snapshot, message=f"dry-run：扩建进行中（{snapshot.label}）", hold_s=60.0
+                    )
+                if not self._close_modal(window):
+                    return ExpandResult(
+                        action, snapshot, message="扩建面板关不掉，重试中", hold_s=5.0
+                    )
+                self.armed = False
+                self.missing = []
+                self._remember_missing()
+                self._remember(self.level, remaining)
+                self._collapse(window)
+                after = self._grab(window)
+                still = self.inspect(after) if after is not None else ExpandSnapshot()
+                self._block(
+                    action,
+                    f"扩建进行中（剩余 {format_seconds(remaining)}），等它建完",
+                    seconds=max(60.0, float(remaining or 1800)),
+                )
+                return ExpandResult(action, still, ok=True, message=self._last_label, hold_s=30.0)
             missing = snapshot.missing
             if missing:
                 self.missing = missing
@@ -596,6 +648,22 @@ class Expander:
                     break
                 time.sleep(1.5)
             self.armed = False
+            if state.state is ExpandState.MODAL_BUILDING:
+                # 成功：面板变成「扩建进行中」（倒计时 + 加速按钮）
+                remaining = state.duration_s or snapshot.duration_s
+                self.missing = []
+                self._remember_missing()
+                self._remember(self.level, remaining)
+                self._close_modal(window)
+                self._collapse(window)
+                target = f"升 {self.level + 1} 本" if self.level is not None else "升级"
+                return ExpandResult(
+                    action,
+                    state,
+                    ok=True,
+                    message=f"扩建已开始，剩余 {format_seconds(remaining)}（建完{target}）",
+                    hold_s=30.0,
+                )
             if state.state in (ExpandState.MODAL_UNMET, ExpandState.MODAL_READY, ExpandState.MODAL_READING):
                 return self._blocked(action, state, f"点了「扩建」面板还开着（{state.label}）")
             if state.state is ExpandState.UNKNOWN and not on_page:
@@ -733,6 +801,7 @@ class Expander:
                 },
                 flush=True,
             )
+            self._expand_until = time.time() + float(duration_s or 0)
         except Exception as exc:  # pragma: no cover - 磁盘问题才走到
             log.debug("记扩建状态失败: %s", exc)
 

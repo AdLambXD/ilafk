@@ -486,6 +486,7 @@ class UpgradeModule(Module):
                 ExpandState.MODAL_UNMET,
                 ExpandState.MODAL_READY,
                 ExpandState.MODAL_READING,
+                ExpandState.MODAL_BUILDING,
                 ExpandState.READY,
             ):
                 return self._expand_round(window, frame, expand_snapshot)
