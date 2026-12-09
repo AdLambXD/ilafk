@@ -83,15 +83,33 @@ def test_snapshot_missing_and_conditions_ok():
 
 
 def test_red_level_text_is_a_gap_signal():
-    # 条件里"当前等级不够"是红字：红字比 OCR 数字可靠（0/5 常被读成 10/5）
+    # 条件里"当前等级不够"是红字：数字能指出具体缺哪栋就只补那栋
     snapshot = ExpandSnapshot(
         state=ExpandState.MODAL_UNMET,
         conditions_red=0.0037,
-        conditions=[cond("通用港口3", 0, 4), cond("主力舰生产线", 10, 5)],
+        conditions=[cond("通用港口3", 3, 4), cond("主力舰生产线", 2, 5)],
     )
     assert snapshot.unmet_signal
     assert snapshot.missing == ["通用港口3", "主力舰生产线"]
     assert not snapshot.conditions_ok
+
+    # 红字说有缺口，数字却读成全部满足 → 数字不可信，清单里的都算缺口
+    snapshot = ExpandSnapshot(
+        state=ExpandState.MODAL_UNMET,
+        conditions_red=0.0037,
+        conditions=[cond("通用港口3", 4, 4), cond("主力舰生产线", 5, 5)],
+    )
+    assert snapshot.missing == ["通用港口3", "主力舰生产线"]
+
+
+def test_red_signal_with_one_clear_gap_only_lists_that_one():
+    # 真机：通用港口3 4/4 已到位、主力舰生产线 0/5 没到位，面板整体红字
+    snapshot = ExpandSnapshot(
+        state=ExpandState.MODAL_UNMET,
+        conditions_red=0.0037,
+        conditions=[cond("通用港口3", 4, 4), cond("主力舰生产线", 0, 5)],
+    )
+    assert snapshot.missing == ["主力舰生产线"]
 
 
 def test_all_satisfied_without_red_is_ready():
@@ -102,12 +120,20 @@ def test_all_satisfied_without_red_is_ready():
 
 
 def test_warn_banner_means_every_listed_building_is_a_gap():
-    # 「条件未全部满足」横条是权威信号：清单里的都要补。
-    # 条件数字的 OCR 会把等级条的竖杠读成 1（0/5 → 10/5），所以不靠数字判断。
+    # 「条件未全部满足」横条是权威信号；数字能区分时，只补真正没到位的那栋。
     snapshot = ExpandSnapshot(
         state=ExpandState.MODAL_UNMET,
         warn=True,
-        conditions=[cond("通用港口3", 0, 4), cond("主力舰生产线", 10, 5)],
+        conditions=[cond("通用港口3", 4, 4), cond("主力舰生产线", 0, 5)],
+    )
+    assert snapshot.missing == ["主力舰生产线"]
+    assert not snapshot.conditions_ok
+
+    # 数字全读成"满足"时不能信，清单里的都补
+    snapshot = ExpandSnapshot(
+        state=ExpandState.MODAL_UNMET,
+        warn=True,
+        conditions=[cond("通用港口3", 4, 4), cond("主力舰生产线", 5, 5)],
     )
     assert snapshot.missing == ["通用港口3", "主力舰生产线"]
     assert not snapshot.conditions_ok

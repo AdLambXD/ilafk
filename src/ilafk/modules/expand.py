@@ -149,11 +149,13 @@ class ExpandSnapshot:
 
     @property
     def missing(self) -> list[str]:
-        # 有"没满足"的硬证据时，清单里的建筑都该补：
-        # 等级数字的 OCR 会把等级条的竖杠读成 1（0/5 → 10/5），不能只信数字。
+        # 数字能指出具体缺哪栋就只补那栋（等级文字已由 parse_card_level 纠偏，
+        # 0/5 不会再被读成 10/5）；若红字/横条说"没满足"、数字却读成全部满足，
+        # 那说明数字本身不可信，这时宁可把清单里的都当没满足。
+        unmet = [item.name for item in self.conditions if not item.satisfied]
         if self.warn or self.conditions_red >= CONDITION_RED_MIN:
-            return [item.name for item in self.conditions]
-        return [item.name for item in self.conditions if not item.satisfied]
+            return unmet or [item.name for item in self.conditions]
+        return unmet
 
     @property
     def conditions_ok(self) -> bool:
