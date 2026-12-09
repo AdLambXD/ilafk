@@ -351,6 +351,19 @@ class Expander:
         texts, ok = self.uimap.read_text(frame, element, self.ctx.ocr, min_score=0.35)
         return ok, "".join(texts)
 
+    def _on_build_page(self, frame) -> bool:
+        """画面还是「基地建设」页（标题模板命中）。
+
+        扩建点完后基地到 4 本、但数字模板还没抓时，inspect() 会因为读不出
+        等级而报 UNKNOWN；用标题判断"扩建确实成功了"，别把它当成资源不足。
+        """
+        uimap = getattr(self.ctx, "uimap", None)
+        page = uimap.page(PAGE) if uimap is not None else None
+        title = page.find("anchor_title") if page else None
+        if title is None or frame is None:
+            return False
+        return uimap.match_element(frame.image, title) >= 0.85
+
     def _red_ratio(self, page: PageMap, frame, name: str) -> float:
         """区域内红色像素占比。扩建条件里"当前等级不够"那几个数字是红的。"""
         import cv2
@@ -559,11 +572,27 @@ class Expander:
             if not self._click("expand_submit", window):
                 return self._fail(action, snapshot, "没找到「扩建」按钮")
             time.sleep(self.submit_wait_s)
-            after = self._grab(window)
-            state = self.inspect(after) if after is not None else ExpandSnapshot()
+            # 点完可能：回建设页（成功）/ 面板还在（没点动）/ 弹出「资源不足」
+            # 或不认识的东西。后两种绝不能当成功记进 state.json。
+            after = None
+            state = ExpandSnapshot()
+            on_page = False
+            for _ in range(3):
+                after = self._grab(window)
+                state = self.inspect(after) if after is not None else ExpandSnapshot()
+                on_page = after is not None and self._on_build_page(after)
+                if state.state is not ExpandState.UNKNOWN or on_page:
+                    break
+                time.sleep(1.5)
             self.armed = False
             if state.state in (ExpandState.MODAL_UNMET, ExpandState.MODAL_READY, ExpandState.MODAL_READING):
                 return self._blocked(action, state, f"点了「扩建」面板还开着（{state.label}）")
+            if state.state is ExpandState.UNKNOWN and not on_page:
+                return self._blocked(
+                    action,
+                    state,
+                    "点了「扩建」后出现不认识的画面（可能是「资源不足」弹窗），本次没记录进度",
+                )
             self.missing = []
             self._remember_missing()
             new_level = (self.level + 1) if self.level is not None else None
