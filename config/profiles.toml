@@ -1,19 +1,99 @@
+# 升级路线图：按用户给的全建筑表（等级 1 → 10）铺开。
+# 规则：列表越靠前越先升；target_level = 该建筑的等级上限，到了就不再点。
+# 3 本时只有 1~3 级的建筑可见，4 级以上的条目先留着，扩建后自然出现。
+# 扩建面板给的「必升建筑」永远排在这份清单前面（由代码自动前置，不写死在这里）。
+
 active = "速本"
 
 [profiles."速本"]
-note = "按当前基地 5 个建筑铺的初版，顺序自己调"
+note = "按用户 2026-12-09 给的全建筑表（1~10 级）排列，必建项见注释"
 strict = false
 locked_buildings = []
 build_order = [
-    { name = "维护设备", target_level = 3 },
+    # ---- 等级 1 ----
+    { name = "外交管理中心", target_level = 1 },
+    { name = "仓库", target_level = 3 },
+    { name = "小型居住区", target_level = 2 },
+    { name = "工程船坞设备", target_level = 5 },
+    { name = "空间站商贸中心", target_level = 1 },
+
+    # ---- 等级 2 ----
     { name = "贸易管理中心", target_level = 1 },
-    { name = "驱逐舰船坞设备", target_level = 5 },
     { name = "通用港口2", target_level = 4 },
+    { name = "维护设备", target_level = 3 },
     { name = "综合工厂", target_level = 3 },
+    { name = "驱逐舰船坞设备", target_level = 5 },
+
+    # ---- 等级 3 ----
+    { name = "舰队通讯中心", target_level = 5 },
+    { name = "增援指挥中心", target_level = 1 },
+    { name = "通用港口3", target_level = 4 },
+    { name = "金属炼化工厂", target_level = 5 },   # 必建
+    { name = "晶体合成工厂", target_level = 5 },   # 必建
+    { name = "主力舰生产线I", target_level = 5 },
+    { name = "居住区", target_level = 3 },          # 必建
+
+    # ---- 等级 4 ----
+    { name = "前哨站指挥中心", target_level = 4 },  # 必建
+    { name = "通用港口4", target_level = 4 },
+    { name = "仓库扩展", target_level = 4 },
+    { name = "重水电解工厂", target_level = 5 },
+    { name = "中型工程船坞设备", target_level = 5 },
+    { name = "居住区扩展", target_level = 4 },
+
+    # ---- 等级 5 ----
+    { name = "区域防御指挥中心", target_level = 1 },
+    { name = "军事港口I", target_level = 4 },
+    { name = "舰载机平台", target_level = 4 },
+    { name = "舰载机生产线", target_level = 5 },
+    { name = "基地近防系统", target_level = 4 },
+    { name = "高级居住区", target_level = 4 },
+
+    # ---- 等级 6 ----
+    { name = "综合采集平台", target_level = 2 },
+    { name = "分舰队指挥中心I", target_level = 2 },
+    { name = "资源港口I", target_level = 3 },
+    { name = "高级仓库", target_level = 4 },
+    { name = "战备维护综合工厂", target_level = 4 },
+    { name = "主力舰生产线2", target_level = 5 },
+    { name = "巡洋舰船坞设备", target_level = 5 },
+
+    # ---- 等级 7 ----
+    { name = "计划统筹中心", target_level = 2 },
+    { name = "护航部署指挥中心", target_level = 1 },
+    { name = "军事港口2", target_level = 4 },
+    { name = "资源港口2", target_level = 3 },
+    { name = "超主力舰生产线", target_level = 5 },
+    { name = "战列巡洋舰生产设备", target_level = 5 },
+
+    # ---- 等级 8 ----
+    { name = "平台指挥中心", target_level = 1 },
+    { name = "高级采矿平台研究中心", target_level = 2 },
+    { name = "军事港口3", target_level = 4 },
+    { name = "高级仓库扩展", target_level = 4 },
+    { name = "舰载机平台扩展", target_level = 4 },
+    { name = "工程平台生产设备", target_level = 5 },
+    { name = "航空母舰生产设备", target_level = 5 },
+
+    # ---- 等级 9 ----
+    { name = "战地指挥中心", target_level = 5 },
+    { name = "分舰队指挥中心2", target_level = 2 },
+    { name = "军事港口4", target_level = 5 },
+    { name = "资源港口3", target_level = 3 },
+    { name = "基地防御系统", target_level = 5 },
+    { name = "高级居住区扩展", target_level = 4 },
+
+    # ---- 等级 10 ----
+    { name = "平台指挥中心2", target_level = 1 },
+    { name = "策略统筹中心", target_level = 3 },
+    { name = "大型仓储平台", target_level = 4 },
+    { name = "军事港口5", target_level = 3 },
+    { name = "采集研究中心", target_level = 3 },
+    { name = "战备维护仓库", target_level = 4 },
 ]
 
 [profiles."均衡"]
-note = "均衡发展"
+note = "均衡发展（留空 = 不按路线图，退化成第一张能升的卡片）"
 strict = false
 locked_buildings = []
 build_order = []

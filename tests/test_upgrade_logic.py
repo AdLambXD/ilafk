@@ -15,6 +15,7 @@ from ilafk.modules.upgrade import (
     choose_card,
     decide,
     detail_action,
+    names_match,
     parse_queue_text,
     pick_button_box,
     queue_is_full,
@@ -203,6 +204,65 @@ def test_must_build_never_falls_back_to_other_buildings():
     assert choose_card(cards, order=missing, skip=set(missing), strict=True) is None
     # 非严格模式才会退化成"第一张能升的"——这是之前的浪费行为
     assert choose_card(cards, order=missing, skip=set(missing)).name == "舰队通讯中心"
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "expected"),
+    [
+        # 同一栋：OCR 常常丢掉结尾的罗马数字 I
+        ("主力舰生产线", "主力舰生产线I", True),
+        ("军事港口I", "军事港口1", True),
+        ("通用港口3", "通用港口3", True),
+        # 名字相近但是两栋不同的建筑
+        ("居住区", "小型居住区", False),
+        ("居住区", "居住区扩展", False),
+        ("高级居住区", "居住区扩展", False),
+        ("通用港口2", "通用港口3", False),
+        ("军事港口2", "军事港口3", False),
+        # OCR 错一个字不是名字匹配问题（宁可匹配不上，也别升错）
+        ("增援指挥中心", "支援指挥中心", False),
+        ("", "居住区", False),
+    ],
+)
+def test_names_match(a, b, expected):
+    assert names_match(a, b) is expected
+
+
+def test_roadmap_order_picks_the_right_buildings():
+    """真机 3 本的卡片 + 全建筑路线图：不能因为「小型居住区」把「居住区」挑走。"""
+    cards = [
+        Card("舰队通讯中心", 400, 1280, cur=1, total=5),
+        Card("通用港口3", 1265, 1282, cur=4, total=4),
+        Card("主力舰生产线", 2138, 1281, cur=5, total=5),
+        Card("支援指挥中心", 438, 1363, cur=0, total=1),
+        Card("金属炼化工厂", 1286, 1363, cur=0, total=5),
+        Card("居住区", 2093, 1364, cur=0, total=3),
+        Card("晶体合成工厂", 1287, 1447, cur=0, total=5),
+    ]
+    order = [
+        "外交管理中心", "仓库", "小型居住区", "工程船坞设备", "空间站商贸中心",
+        "贸易管理中心", "通用港口2", "维护设备", "综合工厂", "驱逐舰船坞设备",
+        "舰队通讯中心", "增援指挥中心", "通用港口3", "金属炼化工厂",
+        "晶体合成工厂", "主力舰生产线I", "居住区",
+    ]
+    targets = {
+        "外交管理中心": 1, "仓库": 3, "小型居住区": 2, "工程船坞设备": 5,
+        "空间站商贸中心": 1, "贸易管理中心": 1, "通用港口2": 4, "维护设备": 3,
+        "综合工厂": 3, "驱逐舰船坞设备": 5, "舰队通讯中心": 5, "增援指挥中心": 1,
+        "通用港口3": 4, "金属炼化工厂": 5, "晶体合成工厂": 5,
+        "主力舰生产线I": 5, "居住区": 3,
+    }
+    # 路线图第一个能升的是「舰队通讯中心」，不是被「小型居住区」模糊命中的「居住区」
+    pick = choose_card(cards, order=order, targets=targets)
+    assert pick is not None and pick.name == "舰队通讯中心"
+
+    # 舰队通讯中心升不动（skip）→ 下一栋是增援/支援指挥中心（OCR 名字对不上则跳过）
+    pick = choose_card(cards, order=order, targets=targets, skip={"舰队通讯中心"})
+    assert pick is not None and pick.name == "金属炼化工厂"
+
+    # 队列满的严格模式：清单里没有可升的就不再点任何东西
+    pick = choose_card(cards, order=["主力舰生产线I"], targets=targets, strict=True)
+    assert pick is None
 
 
 @pytest.mark.parametrize(

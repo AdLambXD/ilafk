@@ -224,6 +224,36 @@ def queue_watch_step(
     return "wait" if queue[0] >= queue[1] else "back_to_build"
 
 
+def normal_name(name: str) -> str:
+    """建筑名归一化：去空格，把结尾的罗马数字 I 当成 1。
+
+    游戏里「主力舰生产线I」的卡片 OCR 通常只读到「主力舰生产线」，
+    归一化之后两种写法能对上；但阿拉伯数字 2/3 是不同建筑，不能抹掉。
+    """
+    text = (name or "").strip().replace(" ", "")
+    if text and text[-1] in ("I", "Ⅰ", "ⅰ", "l"):
+        text = text[:-1] + "1"
+    return text
+
+
+def names_match(a: str, b: str) -> bool:
+    """两个建筑名是不是同一栋。
+
+    先精确匹配（忽略结尾罗马数字），再允许「只差一个字」的包含：
+    「主力舰生产线」vs「主力舰生产线I」算同一栋；
+    「居住区」vs「小型居住区」差两个字，不能算 —— 否则路线图里的
+    「小型居住区」会把卡片「居住区」匹配走，升错建筑。
+    """
+    left, right = normal_name(a), normal_name(b)
+    if not left or not right:
+        return False
+    if left == right:
+        return True
+    if left in right or right in left:
+        return abs(len(left) - len(right)) <= 1
+    return False
+
+
 def choose_card(
     cards: list[Card],
     order: list[str] | tuple[str, ...] = (),
@@ -234,7 +264,7 @@ def choose_card(
 ) -> Card | None:
     """从卡片里挑这一轮要点的那张。
 
-    - order 有内容时按顺序优先（模糊匹配：互相包含即算命中）
+    - order 有内容时按顺序优先（names_match：忽略结尾罗马数字 I）
     - locked 里的建筑永不点
     - skip 是本轮已经试过打不动的建筑（建造中 / 没资源）
     - targets 是「名字 -> 目标等级」，到了目标等级的卡片不再点（0 = 不限）
@@ -245,7 +275,7 @@ def choose_card(
 
     def reached_target(card: Card) -> bool:
         for want, level in targets.items():
-            if not (want in card.name or card.name in want):
+            if not names_match(want, card.name):
                 continue
             if level > 0 and card.cur is not None and card.cur >= level:
                 return True
@@ -263,7 +293,7 @@ def choose_card(
             for card in usable:
                 if not card.upgradable:
                     continue
-                if want in card.name or card.name in want:
+                if names_match(want, card.name):
                     return card
         if strict:
             return None
@@ -674,7 +704,12 @@ class UpgradeModule(Module):
             # 扩建面板给出的必升建筑排最前面（清单由游戏给，代码里不写死）
             missing = [name for name in self.expander.missing if name]
             if missing:
-                order = missing + [name for name in order if name not in missing]
+                rest = [
+                    name
+                    for name in order
+                    if not any(names_match(name, need) for need in missing)
+                ]
+                order = missing + rest
         return order
 
     def _target_levels(self) -> dict[str, int]:
@@ -832,7 +867,7 @@ class UpgradeModule(Module):
         if after is not None and self._detect_view(after)[0] is View.DETAIL:
             self._last_card = card.name
             extra = bool(missing) and not any(
-                name in card.name or card.name in name for name in missing
+                names_match(name, card.name) for name in missing
             )
             prefix = "必升正在队列里，空闲队列位按路线图升" if extra else "已进入"
             self._set_state(f"{prefix}「{card.label}」详情")
@@ -1048,7 +1083,7 @@ class UpgradeModule(Module):
         """只有扩建面板「扩建条件」里列出的必升建筑，才允许烧动员令加速。"""
         if not self.accel_must_build or not name:
             return False
-        return any(need in name or name in need for need in self._must_build_names())
+        return any(names_match(need, name) for need in self._must_build_names())
 
     def _accel_rate_ok(self) -> bool:
         cutoff = time.time() - 3600
