@@ -47,10 +47,12 @@ PREVIEW_THRESHOLD = 0.90
 # 扩建条件里「当前等级」不满足时是红字：这一小块红色像素就是最可靠的"没满足"信号
 # （实测：不满足 0.37%、满足 0，非面板画面 0）
 CONDITION_RED_MIN = 0.0008
+# 资源行「现有」不够时变红（实测：不够 4.1%、够 0）
+COST_RED_MIN = 0.01
 
 _COUNTDOWN_RE = re.compile(r"(\d{1,3}):(\d{2}):(\d{2})")
-# 「现有/需要」：两边各自可能带 万/亿，也可能不带（不足 1 万时游戏显示原始数字）。
-_COST_RE = re.compile(r"([\d.]+)\s*(万|亿)?\s*[/／]\s*([\d.]+)\s*(万|亿)")
+# 「需要/现有」：两边各自可能带 万/亿，也可能不带（不足 1 万时游戏显示原始数字）。
+_COST_RE = re.compile(r"([\d.]+)\s*(万|亿)?\s*[/／]\s*([\d.]+)\s*(万|亿)?")
 
 
 def parse_countdown(text: str) -> int | None:
@@ -83,22 +85,22 @@ def _cost_value(number: str, unit: str | None) -> float:
 
 
 def parse_cost(text: str) -> tuple[float, float] | None:
-    """「12万/28.89万」→ (120000, 288900)，统一换算成原始单位。
+    """扩建面板的资源行：**「需要 / 现有」** → (120000, 37390)。
 
-    右边的「需要」一定带 万/亿；左边不足 1 万时游戏不写单位
-    （真机：「4885/12万」= 只有 4885，需要 12 万）。两边都按自己的单位换算，
-    不能把 4885 当成 4885 万 —— 那样会把"资源不足"误判成"够"，点出
-    「资源不足」弹窗把游戏卡住。
+    注意顺序和「资源不足」弹窗相反（弹窗是「现有/需要」）。真机实测：
+      需要 12万、现有 20.1万 → 「12万/20.1万」，两段都是白色（够）
+      需要 12万、现有 3.739万 → 「12万/3.739万」，后面那段变红（不够）
+    两边各自按单位换算（万 ×1e4、亿 ×1e8、无单位按原值），返回原始单位。
     """
     match = _COST_RE.search(text or "")
     if not match:
         return None
     try:
-        have = _cost_value(match.group(1), match.group(2))
-        need = _cost_value(match.group(3), match.group(4))
+        need = _cost_value(match.group(1), match.group(2))
+        have = _cost_value(match.group(3), match.group(4))
     except ValueError:  # pragma: no cover - 正则已保证是数字
         return None
-    return have, need
+    return need, have
 
 
 class ExpandState(StrEnum):
@@ -155,6 +157,7 @@ class ExpandSnapshot:
     duration_s: int | None = None   # 扩建预计耗时
     cost_have: float | None = None
     cost_need: float | None = None
+    cost_red: float = 0.0           # 资源行「现有」那段的红字占比（不够时变红）
     modal_score: float = 0.0
 
     @property
@@ -182,7 +185,13 @@ class ExpandSnapshot:
 
     @property
     def cost_ok(self) -> bool | None:
-        """None = 没读到资源，不代表够。"""
+        """None = 没读到资源，不代表够。
+
+        「现有」那一段变红 = 不够（实测 4.1% 红 vs 够 0%），红字优先于数字：
+        数字 OCR 一旦读反/读错，红字还能兜底，避免点出「资源不足」弹窗。
+        """
+        if self.cost_red >= COST_RED_MIN:
+            return False
         if self.cost_have is None or self.cost_need is None:
             return None
         return self.cost_have >= self.cost_need
@@ -415,7 +424,9 @@ class Expander:
             _ok, cost = self._text_ok(page, frame, "expand_cost")
             parsed = parse_cost(cost)
             if parsed is not None:
-                snapshot.cost_have, snapshot.cost_need = parsed
+                # 面板的顺序是「需要 / 现有」
+                snapshot.cost_need, snapshot.cost_have = parsed
+            snapshot.cost_red = self._red_ratio(page, frame, "expand_cost")
             if snapshot.unmet_signal:
                 snapshot.state = ExpandState.MODAL_UNMET
             elif snapshot.conditions_ok:

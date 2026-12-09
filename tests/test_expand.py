@@ -44,11 +44,13 @@ def test_format_seconds():
 @pytest.mark.parametrize(
     "text,expected",
     [
+        # 扩建面板是「需要 / 现有」
         ("12万/28.89万", (120000.0, 288900.0)),
+        ("12万/20.1万", (120000.0, 201000.0)),
         ("100万/100万", (1000000.0, 1000000.0)),
-        # 左边不足 1 万时游戏不写单位：4885 / 12万 = 4885 vs 120000（不是 4885 万）
-        ("4885/12万", (4885.0, 120000.0)),
-        ("30/28.89万", (30.0, 288900.0)),
+        # 现有不足 1 万时游戏不写单位：需要 12万、现有 4885
+        ("12万/4885", (120000.0, 4885.0)),
+        ("12万/3.739万", (120000.0, 37390.0)),
         ("资源不足", None),
         ("", None),
     ],
@@ -145,6 +147,14 @@ def test_snapshot_cost_ok():
     assert ExpandSnapshot(cost_have=30, cost_need=28.89).cost_ok is True
     assert ExpandSnapshot(cost_have=12, cost_need=28.89).cost_ok is False
     assert ExpandSnapshot().cost_ok is None
+
+
+def test_cost_red_overrides_numbers():
+    # 数字读成"够"也不能信：资源行「现有」变红 = 不够（真机 4.1% 红）
+    snapshot = ExpandSnapshot(cost_have=999999, cost_need=1, cost_red=0.041)
+    assert snapshot.cost_ok is False
+    # 红字占比极低（只是噪声）不影响
+    assert ExpandSnapshot(cost_have=30, cost_need=20, cost_red=0.0).cost_ok is True
 
 
 def test_unmet_modal_closes_so_buildings_get_upgraded():
