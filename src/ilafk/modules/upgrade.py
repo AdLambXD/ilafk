@@ -75,6 +75,40 @@ ANCHOR_THRESHOLD = 0.85
 LEVEL_RATIO_MIN = 0.15
 ENHANCE_RATIO_MIN = 0.15
 
+# 建筑详情里橙色按钮是「按颜色找」的，不再死记一个框：
+# 信息面板的属性行数不一样（主力舰生产线 2 行、通用港口3 3 行），
+# 面板一高，「升级」按钮就整体往下挪，固定框会正好落在按钮下面一行。
+# 搜索范围（归一化）：左边信息面板下方的按钮 / 底部中间的强化按钮。
+LEVEL_SEARCH = (0.10, 0.30, 0.36, 0.80)
+ENHANCE_SEARCH = (0.34, 0.80, 0.78, 0.995)
+BUTTON_MIN_AREA = 3000          # 按钮橙色实心块的最小像素面积
+BUTTON_MIN_W = 80
+BUTTON_MIN_H = 30
+BUTTON_RATIO = (1.8, 9.0)       # 宽/高：圆角长条按钮；单个字块 ratio≈1 被滤掉
+BUTTON_MIN_FILL = 0.55          # 橙色面积 / 外框面积：实心按钮 >0.85，文字很低
+
+
+def pick_button_box(
+    stats: list[tuple[int, int, int, int, int]],
+) -> tuple[int, int, int, int] | None:
+    """从橙色连通域里挑「实心宽按钮」，返回相对坐标 (x, y, w, h)。
+
+    stats 是 (x, y, w, h, area)，来自 cv2.connectedComponentsWithStats。
+    按钮是圆角长条：宽高比 2~9、橙色占外框 60%+；「等级达到上限」这类
+    文字是单个字块（宽高比≈1、填充率低），都会被滤掉。
+    """
+    best: tuple[int, int, int, int, int] | None = None
+    for x, y, w, h, area in stats:
+        if area < BUTTON_MIN_AREA or w < BUTTON_MIN_W or h < BUTTON_MIN_H:
+            continue
+        ratio = w / max(1, h)
+        fill = area / float(w * h)
+        if not BUTTON_RATIO[0] <= ratio <= BUTTON_RATIO[1] or fill < BUTTON_MIN_FILL:
+            continue
+        if best is None or area > best[4]:
+            best = (x, y, w, h, area)
+    return None if best is None else best[:4]
+
 
 def detail_action(level_ratio: float, enhance_ratio: float) -> str:
     """建筑详情里该点哪个按钮：level / enhance / none。
@@ -774,6 +808,59 @@ class UpgradeModule(Module):
         x1, y1, x2, y2 = box
         return self._ratio(frame.image[y1:y2, x1:x2])
 
+    def _find_orange_button(self, frame, search: tuple[float, float, float, float]):
+        """在归一化搜索区里按颜色找实心橙色按钮，返回 (bbox, center)，单位像素。
+
+        按钮会随信息面板行数上下移动，所以不能用一个固定框去量橙色占比。
+        """
+        import cv2
+
+        width, height = frame.width, frame.height
+        x0, y0 = int(search[0] * width), int(search[1] * height)
+        x1, y1 = int(search[2] * width), int(search[3] * height)
+        roi = frame.image[y0:y1, x0:x1]
+        if roi.size == 0:
+            return None
+        hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+        mask = cv2.inRange(hsv, ORANGE_LO, ORANGE_HI)
+        count, _labels, stats, _centers = cv2.connectedComponentsWithStats(mask, 8)
+        boxes = [tuple(int(v) for v in stats[i]) for i in range(1, count)]
+        box = pick_button_box(boxes)
+        if box is None:
+            return None
+        bx, by, bw, bh = box
+        abs_box = (x0 + bx, y0 + by, x0 + bx + bw, y0 + by + bh)
+        center = (abs_box[0] + bw // 2, abs_box[1] + bh // 2)
+        return abs_box, center
+
+    def _locate_button(self, frame, search, region_name: str):
+        """先按颜色动态找按钮；实在找不到再退回旧标定框（兼容老标定）。"""
+        found = self._find_orange_button(frame, search)
+        if found is not None:
+            return found
+        if self._orange(region_name, frame) < LEVEL_RATIO_MIN:
+            return None
+        box = self.region_px(region_name, frame.width, frame.height)
+        if box is None:
+            return None
+        x1, y1, x2, y2 = box
+        return (x1, y1, x2, y2), ((x1 + x2) // 2, (y1 + y2) // 2)
+
+    def _label_in_box(self, frame, box: tuple[int, int, int, int]) -> str:
+        """OCR 一个按钮框里的字（升级/建造/加速/强化）。"""
+        import cv2
+
+        x1, y1, x2, y2 = box
+        pad = 4
+        y1, x1 = max(0, y1 - pad), max(0, x1 - pad)
+        y2, x2 = min(frame.height, y2 + pad), min(frame.width, x2 + pad)
+        roi = frame.image[y1:y2, x1:x2]
+        if roi.size == 0:
+            return ""
+        big = cv2.resize(roi, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
+        items = self.ctx.ocr.read(big, min_score=0.3, use_cache=False)
+        return "".join(item.text.strip() for item in items)
+
     def _accel_dialog_open(self, frame) -> bool:
         """误开的「动员令加速」弹窗（建筑升级中再点左边按钮就会弹）。"""
         uimap = getattr(self.ctx, "uimap", None)
@@ -805,25 +892,6 @@ class UpgradeModule(Module):
         self._set_state("关掉了误开的「动员令加速」弹窗（没有消耗动员令）")
         return Outcome(progress=True, hold_s=3.0)
 
-    def _button_label(self, region_name: str, frame) -> str:
-        """OCR 一个按钮上的字，用来分清「升级/建造」和「加速」——它们都是橙色。
-
-        这里故意不用 OCR 缓存：同一块区域前后两次截到的多是同一个按钮，
-        但按钮上的字会变（升级 → 加速），缓存会把旧字喂回来。
-        """
-        import cv2
-
-        box = self.region_px(region_name, frame.width, frame.height)
-        if box is None:
-            return ""
-        x1, y1, x2, y2 = box
-        roi = frame.image[y1:y2, x1:x2]
-        if roi.size == 0:
-            return ""
-        big = cv2.resize(roi, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
-        items = self.ctx.ocr.read(big, min_score=0.3, use_cache=False)
-        return "".join(item.text.strip() for item in items)
-
     @staticmethod
     def _clean_label(label: str) -> str:
         import re
@@ -853,13 +921,15 @@ class UpgradeModule(Module):
         橙色像素分不出「升级」和「加速」：建筑一开始升级，左边那颗按钮就变成
         橙色的「加速」（点开会弹「动员令加速」，白耗动员令）。
         所以真点之前先 OCR 按钮上的字，只认「升级 / 建造 / 强化」。
+
+        按钮位置不固定（信息面板行数一变就上下移动），按颜色动态找。
         """
-        level_ratio = self._orange(R_LEVEL, frame)
-        enhance_ratio = self._orange(R_ENHANCE, frame)
-        action = detail_action(level_ratio, enhance_ratio)
+        level_button = self._locate_button(frame, LEVEL_SEARCH, R_LEVEL)
+        enhance_button = self._locate_button(frame, ENHANCE_SEARCH, R_ENHANCE)
+        action = "level" if level_button else ("enhance" if enhance_button else "none")
 
         if action == "level":
-            label = self._button_label(R_LEVEL, frame)
+            label = self._label_in_box(frame, level_button[0])
             if self._is_accel_label(label):
                 # 建筑正在建造，左边按钮变成「加速」
                 return self._accel_round(window, frame)
@@ -872,14 +942,10 @@ class UpgradeModule(Module):
                 return Outcome(hold_s=5.0)
             if self.dry_run:
                 self._set_state(
-                    f"「{self._last_card or '?'}」可以升级（橙色 {level_ratio:.0%}），dry-run 不点"
+                    f"「{self._last_card or '?'}」可以升级（按钮 {level_button[0]}），dry-run 不点"
                 )
                 return Outcome()
-            center = self.region_center(R_LEVEL, frame.width, frame.height)
-            if center is None:
-                self.note_error("未校准 btn_level")
-                return Outcome()
-            self.ctx.input.click(*center)
+            self.ctx.input.click(*level_button[1])
             self._level_count += 1
             self._idle_streak = 0
             self._queue_free = False
@@ -891,7 +957,7 @@ class UpgradeModule(Module):
             return Outcome(progress=True)
 
         if action == "enhance":
-            label = self._button_label(R_ENHANCE, frame)
+            label = self._label_in_box(frame, enhance_button[0])
             if "强化" not in label:
                 self._set_state(
                     f"「{self._last_card or '?'}」底部按钮是「{label or '读不出'}」，不是强化，换下一个"
@@ -899,20 +965,17 @@ class UpgradeModule(Module):
                 return self._give_up_card(window)
             if self.dry_run:
                 self._set_state(
-                    f"「{self._last_card or '?'}」可以强化（橙色 {enhance_ratio:.0%}），dry-run 不点"
+                    f"「{self._last_card or '?'}」可以强化（按钮 {enhance_button[0]}），dry-run 不点"
                 )
                 return Outcome()
             clicks = 0
             for _ in range(max(1, self.enhance_max_per_cycle)):
-                if not self._orange(R_ENHANCE, frame):
+                found = self._locate_button(frame, ENHANCE_SEARCH, R_ENHANCE)
+                if found is None:
                     break
-                if detail_action(self._orange(R_LEVEL, frame), self._orange(R_ENHANCE, frame)) != "enhance":
+                if "强化" not in self._label_in_box(frame, found[0]):
                     break
-                center = self.region_center(R_ENHANCE, frame.width, frame.height)
-                if center is None:
-                    self.note_error("未校准 btn_enhance")
-                    break
-                self.ctx.input.click(*center)
+                self.ctx.input.click(*found[1])
                 clicks += 1
                 self._settle("enhance")
                 frame = self.ctx.capturer.grab(window) or frame
@@ -958,11 +1021,11 @@ class UpgradeModule(Module):
         if self.dry_run:
             self._set_state(f"「{name}」是必升建筑，会点「加速」（dry-run 不点）")
             return Outcome()
-        center = self.region_center(R_LEVEL, frame.width, frame.height)
-        if center is None:
-            self.note_error("未校准 btn_level")
-            return Outcome()
-        self.ctx.input.click(*center)
+        button = self._locate_button(frame, LEVEL_SEARCH, R_LEVEL)
+        if button is None:
+            self.note_error("建筑详情里找不到橙色「加速」按钮")
+            return Outcome(hold_s=5.0)
+        self.ctx.input.click(*button[1])
         self._settle()
         after = self.ctx.capturer.grab(window)
         if after is None or not self._accel_dialog_open(after):

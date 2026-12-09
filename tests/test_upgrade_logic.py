@@ -16,6 +16,7 @@ from ilafk.modules.upgrade import (
     decide,
     detail_action,
     parse_queue_text,
+    pick_button_box,
     queue_is_full,
     queue_watch_step,
 )
@@ -159,6 +160,30 @@ def test_choose_card_order_skip_locked_targets():
 )
 def test_detail_action_priority(level_ratio, enhance_ratio, expected):
     assert detail_action(level_ratio, enhance_ratio) == expected
+
+
+@pytest.mark.parametrize(
+    ("stats", "expected"),
+    [
+        # 真机实测的「升级」按钮：(400,883) 348x78，面积 24165，填充 0.89
+        ([(0, 0, 348, 78, 24165)], (0, 0, 348, 78)),
+        # 「等级达到上限」的单个字块（宽高比≈1）不能当成按钮
+        ([(0, 0, 42, 42, 818)], None),
+        # 文字条：宽但填充率极低（只有笔画）
+        ([(0, 0, 500, 50, 6000)], None),
+        # 太小（图标）
+        ([(0, 0, 50, 50, 2000)], None),
+        # 多个里挑面积最大的
+        (
+            [(0, 0, 120, 40, 3200), (0, 100, 348, 78, 24165)],
+            (0, 100, 348, 78),
+        ),
+        # 空
+        ([], None),
+    ],
+)
+def test_pick_button_box(stats, expected):
+    assert pick_button_box(stats) == expected
 
 
 def test_must_build_never_falls_back_to_other_buildings():
