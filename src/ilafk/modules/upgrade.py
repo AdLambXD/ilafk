@@ -924,6 +924,12 @@ class UpgradeModule(Module):
 
         按钮位置不固定（信息面板行数一变就上下移动），按颜色动态找。
         """
+        if not self._last_card:
+            # 重启时可能正停在某个建筑详情上，这时候不知道是哪栋——
+            # 不能闭着眼睛点「升级」（可能不是必升建筑），退回列表重新挑。
+            self._set_state("不知道当前详情是哪栋建筑（重启时停在详情页），先退回建筑列表")
+            self._leave_detail(window)
+            return Outcome(hold_s=3.0)
         level_button = self._locate_button(frame, LEVEL_SEARCH, R_LEVEL)
         enhance_button = self._locate_button(frame, ENHANCE_SEARCH, R_ENHANCE)
         action = "level" if level_button else ("enhance" if enhance_button else "none")
