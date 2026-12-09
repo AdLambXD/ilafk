@@ -991,6 +991,62 @@ class UpgradeModule(Module):
     def _is_accel_label(cls, label: str) -> bool:
         return "加速" in cls._clean_label(label)
 
+    def _detail_cost(self, frame) -> tuple[bool | None, str]:
+        """读建筑详情资源行（需要/现有）：(够不够, 原文)。None = 没读到。
+
+        真机踩过：资源不够时点「升级」会弹「资源不足」窗口；右上角 X 只能关
+        这个窗口、退不出详情，于是每 11 秒重复点一次升级，永远出不来。
+        现有不够时数字是红字（实测 0.46% vs 够 0%），红字和数字都用来判断。
+        """
+        import cv2
+        import numpy as np
+
+        from .expand import parse_cost
+
+        uimap = getattr(self.ctx, "uimap", None)
+        page = uimap.page("建筑详情") if uimap is not None else None
+        element = page.find("detail_cost") if page else None
+        if element is None or frame is None:
+            return None, ""
+        x1, y1, x2, y2 = element.px(frame.width, frame.height)
+        roi = frame.image[y1:y2, x1:x2]
+        if roi.size == 0:
+            return None, ""
+        hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+        red = cv2.inRange(hsv, (0, 140, 110), (8, 255, 255))
+        red |= cv2.inRange(hsv, (172, 140, 110), (180, 255, 255))
+        red_ratio = float(np.count_nonzero(red)) / float(red.size)
+        big = cv2.resize(roi, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
+        items = self.ctx.ocr.read(big, min_score=0.3, use_cache=False)
+        text = "".join(item.text.strip() for item in items)
+        if red_ratio >= 0.002:
+            # 「现有」是红字 = 不够（数字 OCR 可能有误，红字兜底）
+            return False, text
+        parsed = parse_cost(text)
+        if parsed is None:
+            return None, text
+        need, have = parsed
+        return have >= need, text
+
+    def _bright_dialog(self, frame) -> bool:
+        """详情上方有没有弹出白底提示框（「资源不足」这类）。
+
+        真机：白条标题区亮度 ~143，正常详情页 ≤42。点完升级如果出现它，
+        说明升级没开始（资源不足），不能再当成"已点升级"。
+        """
+        import cv2
+
+        if frame is None:
+            return False
+        h, w = frame.image.shape[:2]
+        x0, y0 = int(0.30 * w), int(0.295 * h)
+        x1, y1 = int(0.50 * w), int(0.330 * h)
+        roi = frame.image[y0:y1, x0:x1]
+        if roi.size == 0:
+            return False
+        value = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)[:, :, 2]
+        return float(value.mean()) > 100.0
+
     def _detail_round(self, window, frame) -> Outcome:
         """建筑详情里按优先级做事：能升级就先升级，否则把强化点满。
 
@@ -1022,17 +1078,40 @@ class UpgradeModule(Module):
                 )
                 self._leave_detail(window)
                 return Outcome(hold_s=5.0)
+            affordable, cost_text = self._detail_cost(frame)
+            if affordable is False:
+                self._skip_card(self._last_card or "", self.level_wait_s)
+                self._set_state(
+                    f"「{self._last_card or '?'}」资源不够（{cost_text or '现有是红字'}），"
+                    "先不点升级，换下一个"
+                )
+                self._leave_detail(window)
+                return Outcome(hold_s=5.0)
             if self.dry_run:
                 self._set_state(
                     f"「{self._last_card or '?'}」可以升级（按钮 {level_button[0]}），dry-run 不点"
                 )
                 return Outcome()
             self.ctx.input.click(*level_button[1])
+            time.sleep(1.6)
+            after = self.ctx.capturer.grab(window)
+            still = self._locate_button(after, LEVEL_SEARCH, R_LEVEL) if after is not None else None
+            dialog = self._bright_dialog(after)
+            stuck = still is not None and self._is_upgrade_label(self._label_in_box(after, still[0]))
+            if dialog or stuck:
+                # 点了没反应 = 弹了「资源不足」：X 先关弹窗、再点一次才退详情
+                self._skip_card(self._last_card or "", self.level_wait_s)
+                self._leave_detail(window)
+                if dialog:
+                    self._leave_detail(window)
+                self._set_state(
+                    f"「{self._last_card or '?'}」点了升级没反应（资源不足？），先跳过它"
+                )
+                return Outcome(hold_s=5.0)
             self._level_count += 1
             self._idle_streak = 0
             self._queue_free = False
             self._bump_queue()
-            time.sleep(1.0)
             accel_note = self._accel_after_upgrade(window)
             self._set_state(
                 f"已点「升级」：{self._last_card or '?'}{accel_note}（累计 {self._level_count} 次）"

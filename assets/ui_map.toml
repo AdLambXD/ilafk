@@ -343,6 +343,18 @@ note = "下一等级（可升级时才出现）"
 optional = true
 
 [[pages."建筑详情".elements]]
+name = "detail_cost"
+type = "text"
+box = [
+    0.12,
+    0.50,
+    0.33,
+    0.63,
+]
+note = "详情面板资源行（需要/现有，如 75万/70.2万）；现有不够时是红字，用来避免点出「资源不足」"
+optional = true
+
+[[pages."建筑详情".elements]]
 name = "btn_level"
 type = "button"
 box = [
