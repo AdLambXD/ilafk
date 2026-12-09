@@ -44,9 +44,11 @@ def test_format_seconds():
 @pytest.mark.parametrize(
     "text,expected",
     [
-        ("12万/28.89万", (12.0, 28.89)),
-        ("100万/100万", (100.0, 100.0)),
-        ("30/28.89万", (30.0, 28.89)),
+        ("12万/28.89万", (120000.0, 288900.0)),
+        ("100万/100万", (1000000.0, 1000000.0)),
+        # 左边不足 1 万时游戏不写单位：4885 / 12万 = 4885 vs 120000（不是 4885 万）
+        ("4885/12万", (4885.0, 120000.0)),
+        ("30/28.89万", (30.0, 288900.0)),
         ("资源不足", None),
         ("", None),
     ],
@@ -152,7 +154,12 @@ def test_unmet_modal_closes_so_buildings_get_upgraded():
 
 
 def test_ready_modal_submits_only_when_armed():
-    snapshot = snap(ExpandState.MODAL_READY, conditions=[cond("通用港口3", 4, 4)])
+    snapshot = snap(
+        ExpandState.MODAL_READY,
+        conditions=[cond("通用港口3", 4, 4)],
+        cost_have=50,
+        cost_need=28.89,
+    )
     assert decide(snapshot, armed=True) is ExpandAction.SUBMIT
     # 别人打开的面板，不替人按扩建
     assert decide(snapshot, armed=False) is ExpandAction.CLOSE_MODAL
@@ -168,11 +175,11 @@ def test_ready_modal_without_resources_does_not_submit():
     assert decide(snapshot, armed=True) is ExpandAction.CLOSE_MODAL
 
 
-def test_ready_modal_without_cost_reading_still_submits():
-    # 资源没读出来时以游戏按钮状态为准（面板条件已满足）
+def test_ready_modal_without_cost_reading_does_not_submit():
+    # 资源没读出来时也不点：点了资源不够会弹「资源不足」，整局卡住
     snapshot = snap(ExpandState.MODAL_READY, conditions=[cond("通用港口3", 4, 4)])
     assert snapshot.cost_ok is None
-    assert decide(snapshot, armed=True) is ExpandAction.SUBMIT
+    assert decide(snapshot, armed=True) is ExpandAction.CLOSE_MODAL
 
 
 def test_unreadable_modal_never_submits():

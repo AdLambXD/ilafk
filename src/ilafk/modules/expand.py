@@ -49,7 +49,8 @@ PREVIEW_THRESHOLD = 0.90
 CONDITION_RED_MIN = 0.0008
 
 _COUNTDOWN_RE = re.compile(r"(\d{1,3}):(\d{2}):(\d{2})")
-_COST_RE = re.compile(r"([\d.]+)\s*万?\s*[/／]\s*([\d.]+)\s*万")
+# 「现有/需要」：两边各自可能带 万/亿，也可能不带（不足 1 万时游戏显示原始数字）。
+_COST_RE = re.compile(r"([\d.]+)\s*(万|亿)?\s*[/／]\s*([\d.]+)\s*(万|亿)")
 
 
 def parse_countdown(text: str) -> int | None:
@@ -72,13 +73,29 @@ def format_seconds(seconds: int | None) -> str:
     return f"{hours:02d}:{minutes:02d}:{secs:02d}"
 
 
+def _cost_value(number: str, unit: str | None) -> float:
+    value = float(number)
+    if unit == "亿":
+        return value * 1e8
+    if unit == "万":
+        return value * 1e4
+    return value
+
+
 def parse_cost(text: str) -> tuple[float, float] | None:
-    """「12万/28.89万」→ (现有的 12, 需要的 28.89)。"""
+    """「12万/28.89万」→ (120000, 288900)，统一换算成原始单位。
+
+    右边的「需要」一定带 万/亿；左边不足 1 万时游戏不写单位
+    （真机：「4885/12万」= 只有 4885，需要 12 万）。两边都按自己的单位换算，
+    不能把 4885 当成 4885 万 —— 那样会把"资源不足"误判成"够"，点出
+    「资源不足」弹窗把游戏卡住。
+    """
     match = _COST_RE.search(text or "")
     if not match:
         return None
     try:
-        have, need = float(match.group(1)), float(match.group(2))
+        have = _cost_value(match.group(1), match.group(2))
+        need = _cost_value(match.group(3), match.group(4))
     except ValueError:  # pragma: no cover - 正则已保证是数字
         return None
     return have, need
@@ -214,7 +231,9 @@ def decide(
         # 条件齐了：只点自己打开的面板；别人开的就原样关掉
         if not armed:
             return ExpandAction.CLOSE_MODAL
-        return ExpandAction.SUBMIT if snapshot.cost_ok is not False else ExpandAction.CLOSE_MODAL
+        # 资源必须确认够才点：读不出/不够都先关面板去攒资源。
+        # 点了不够的扩建会弹「资源不足」，那个弹窗会卡住整局（真机踩过）。
+        return ExpandAction.SUBMIT if snapshot.cost_ok is True else ExpandAction.CLOSE_MODAL
 
     if state is ExpandState.MODAL_READING:
         # 条件没读清：绝不点扩建，关掉重来
@@ -524,7 +543,12 @@ class Expander:
             if missing:
                 self._block(action, f"必升没到位（{'、'.join(missing)}），先去补建筑")
             else:
-                self._block(action, f"扩建条件读不出或资源不够（{snapshot.label}），先不扩")
+                cost = ""
+                if snapshot.cost_have is not None and snapshot.cost_need is not None:
+                    cost = f"，资源 {snapshot.cost_have:.0f}/{snapshot.cost_need:.0f}"
+                self._block(
+                    action, f"扩建条件读不出或资源不够（{snapshot.label}{cost}），先不扩"
+                )
             return ExpandResult(action, still, ok=True, message=self._last_label, hold_s=2.0)
 
         if action is ExpandAction.SUBMIT:
