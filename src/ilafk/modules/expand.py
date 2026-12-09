@@ -265,6 +265,7 @@ class Expander:
         self.last_snapshot = ExpandSnapshot()
         self._blocked_until = 0.0
         self._last_label = ""
+        self._logged = ""
         self._warned_digit_at = 0.0
 
         store = getattr(ctx, "state", None)
@@ -445,9 +446,10 @@ class Expander:
         action = decide(snapshot, armed=self.armed, allow=self.allow, max_level=self.max_level)
         result = self._execute(action, snapshot, window, frame)
         self.last_snapshot = result.snapshot
-        if result.message and result.message != self._last_label:
+        # 用独立的 _logged 去重：_block() 会顺手改 _last_label，拿它比较会把日志吞掉
+        if result.message and result.message != self._logged:
             log.info("[扩建] %s", result.message)
-            self._last_label = result.message
+            self._logged = result.message
         return result
 
     def _execute(self, action: ExpandAction, snapshot: ExpandSnapshot, window, frame) -> ExpandResult:
@@ -462,13 +464,13 @@ class Expander:
                 return ExpandResult(
                     action, snapshot, message=f"dry-run：会拉起徽章（{snapshot.label}）", hold_s=60.0
                 )
-            if not self._drag("expand_drag", up=True):
+            if not self._drag_up("expand_drag"):
                 return self._fail(action, snapshot, "没找到 expand_drag（徽章）元素")
             after = self._grab(window)
             state = self.inspect(after) if after is not None else ExpandSnapshot()
             if state.state not in (ExpandState.READY, ExpandState.MODAL_UNMET,
                                    ExpandState.MODAL_READY, ExpandState.MODAL_READING):
-                self._drag("expand_drag", up=False)
+                self._collapse(window)
                 return self._blocked(action, state, "拖起徽章后没出现「扩建」，已复位")
             return ExpandResult(action, state, ok=True, message=f"徽章已拉起（{state.label}）", hold_s=1.0)
 
@@ -485,7 +487,7 @@ class Expander:
                 return ExpandResult(
                     action, state, ok=True, message=f"扩建面板已打开（{state.label}）", hold_s=1.0
                 )
-            self._drag("expand_drag", up=False)
+            self._collapse(window)
             return self._blocked(action, state, f"点徽章后没出现扩建面板（{state.label}），已复位")
 
         if action is ExpandAction.CLOSE_MODAL:
@@ -497,20 +499,22 @@ class Expander:
                     action, snapshot, message=f"dry-run：会关掉扩建面板（{snapshot.label}）", hold_s=60.0
                 )
             if not self._close_modal(window):
-                # 面板关不掉时徽章还立着，底部也不是常态布局：短退避后重试
-                self._block(action, "扩建面板关不掉", seconds=60.0)
-                return ExpandResult(action, snapshot, message=self._last_label)
+                # 面板关不掉时徽章还立着，底部也不是常态布局：几秒后重试，
+                # 千万别拿长退避把面板晾在屏幕上（那样整轮都干不了活）
+                return ExpandResult(
+                    action, snapshot, message="扩建面板关不掉，重试中", hold_s=5.0
+                )
             self.armed = False
             after = self._grab(window)
             still = self.inspect(after) if after is not None else ExpandSnapshot()
             # 面板是从"拉起态"点开的，关掉后徽章还立着，要拖回去才算收拾干净
             if still.state is ExpandState.READY:
-                self._drag("expand_drag", up=False)
+                if not self._collapse(window):
+                    return ExpandResult(
+                        action, still, message="扩建面板关了，但徽章拖不回原位，重试中", hold_s=5.0
+                    )
                 after = self._grab(window)
                 still = self.inspect(after) if after is not None else still
-                if still.state is ExpandState.READY:
-                    self._block(action, "扩建面板关了，但徽章拖不回原位", seconds=120.0)
-                    return ExpandResult(action, still, message=self._last_label)
             if missing:
                 self._block(action, f"必升没到位（{'、'.join(missing)}），先去补建筑")
             else:
@@ -547,14 +551,14 @@ class Expander:
         if self.dry_run:
             return ExpandResult(action, snapshot, message="dry-run：会把徽章拖回原位", hold_s=30.0)
         self.armed = False
-        if not self._drag("expand_drag", up=False):
-            return self._fail(action, snapshot, "没找到 expand_drag（徽章）元素")
+        if not self._collapse(window):
+            return ExpandResult(action, snapshot, message="徽章拖不回原位，重试中", hold_s=5.0)
         after = self._grab(window)
         state = self.inspect(after) if after is not None else ExpandSnapshot()
         return ExpandResult(action, state, ok=True, message=f"已把徽章拖回原位（{state.label}）", hold_s=1.0)
 
     # ---------------- 底层 ----------------
-    def _drag(self, element_name: str, *, up: bool) -> bool:
+    def _drag_up(self, element_name: str) -> bool:
         page = self._page()
         element = page.find(element_name) if page else None
         window = self.ctx.window()
@@ -562,12 +566,39 @@ class Expander:
             return False
         width, height = window.size
         (x1, y1), (x2, y2) = element.drag_points(width, height)
-        if not up:
-            # 反方向拖回去：起点不变，纵向取反
-            x2, y2 = x1, y1 - element.dy
         self.ctx.input.drag(x1, y1, x2, y2)
         time.sleep(self.settle_s)
         return True
+
+    def _collapse(self, window) -> bool:
+        """把拉起的徽章拖回去。
+
+        徽章在屏幕最下沿，往下拖 600px 会跑出客户区；先试"从中心往下拖到边界"，
+        不行再从徽章顶部往下拖（可用距离更长）。
+        """
+        page = self._page()
+        element = page.find("expand_drag") if page else None
+        if element is None or window is None:
+            return False
+        width, height = window.size
+        (cx, cy), _ = element.drag_points(width, height)
+        _x0, y0, _x1, _y1 = element.px(width, height)
+        bottom = height - 4
+        attempts = [
+            (cx, cy, cx, min(bottom, cy + abs(element.dy))),
+            (cx, y0 + 4, cx, bottom),
+        ]
+        for start_x, start_y, end_x, end_y in attempts:
+            if end_y - start_y < 60:
+                continue
+            self.ctx.input.drag(start_x, start_y, end_x, end_y)
+            time.sleep(self.settle_s)
+            after = self._grab(window)
+            state = self.inspect(after) if after is not None else ExpandSnapshot()
+            if state.state is not ExpandState.READY:
+                return True
+            log.debug("拖回徽章没生效，换个起点再试")
+        return False
 
     def _click_badge(self, window) -> bool:
         page = self._page()
