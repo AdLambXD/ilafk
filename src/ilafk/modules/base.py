@@ -33,6 +33,8 @@ class Context:
     state: Any
     hud: Any
     window_locator: Any
+    # assets/ui_map.toml 的界面地图（旧版 regions/pages 的替代品，可为 None）
+    uimap: Any = None
     log: logging.Logger = field(default=log)
 
     def window(self):

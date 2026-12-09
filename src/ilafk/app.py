@@ -19,6 +19,7 @@ from .core.pages import PageDetector
 from .core.paths import LOG_DIR, REPORT_DIR, ensure_dirs
 from .core.safety import ActionBlocked, RealInputWatcher, SafetyGate, SingleInstance
 from .core.state import StateStore
+from .core.uimap import UiMap
 from .core.vision import save_png
 from .core.window import WindowLocator
 from .modules import build_modules
@@ -67,6 +68,8 @@ class Application:
         self.input.set_blocked(blocked)
         self.ocr = OcrEngine.instance(int(self.perf_cfg.get("ocr_threads", 2)))
         self.pages = PageDetector()
+        self.uimap = UiMap()
+        self.uimap.load()
         self.state = StateStore()
         self.hud = Hud()
 
@@ -82,6 +85,7 @@ class Application:
             state=self.state,
             hud=self.hud,
             window_locator=self.window_locator,
+            uimap=self.uimap,
         )
         self.modules = build_modules(self.ctx)
         self._autostart()

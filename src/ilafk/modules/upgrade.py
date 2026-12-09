@@ -42,6 +42,7 @@ from ..core.paths import REPORT_DIR
 from ..core.schedule import Ticker
 from ..core.vision import find_best, save_png
 from .base import Module
+from .expand import ExpandAction, Expander
 
 ORANGE_LO = (10, 120, 150)
 ORANGE_HI = (30, 255, 255)
@@ -283,6 +284,21 @@ class UpgradeModule(Module):
         # 点完升级后的建造要跑很久，这段时间先去干别的
         self.level_wait_s = float(strategy.get("level_wait_s", 600))
 
+        # 基地扩建（几本）：见 modules/expand.py 顶部的流程图
+        expand_cfg = cfg.get("expand") or {}
+        self._expand_state = ""
+        self.expander: Expander | None = None
+        if bool(expand_cfg.get("enabled", True)) and getattr(ctx, "uimap", None) is not None:
+            self.expander = Expander(
+                ctx,
+                dry_run=self.dry_run,
+                allow=True,
+                max_level=int(expand_cfg.get("max_level", 8) or 0),
+                settle_s=self.action_settle_s,
+                confirm_wait_s=float(expand_cfg.get("confirm_wait_s", 3.0)),
+                retry_s=float(expand_cfg.get("retry_s", 900.0)),
+            )
+
         self.ticker = Ticker(self.interval, jitter=0.35, backoff_factor=1.7, backoff_max=180.0)
         self._rng = random.Random()
         self._clicks: list[float] = []
@@ -339,6 +355,17 @@ class UpgradeModule(Module):
             return Outcome()
 
         self._queue = self._read_queue(frame)
+
+        # 建设页先看扩建：计时中/到上限就照常去升建筑，可扩就先扩
+        if (
+            self.expander is not None
+            and kind is PageKind.BASE_BUILD
+            and self._view is View.LIST_NO_ONEKEY
+        ):
+            outcome = self._expand_round(window, frame)
+            if outcome is not None:
+                return outcome
+
         step = decide(self._view, self._queue, enhance=self.enhance)
         return self._run_step(step, window, frame)
 
@@ -426,6 +453,29 @@ class UpgradeModule(Module):
         self._set_state(f"在「{self._view.value}」，这一轮不动")
         return Outcome()
 
+    def _expand_round(self, window, frame) -> Outcome | None:
+        """扩建优先：返回 None 表示扩建这边没事，这一轮照常去升建筑。"""
+        if self.expander is None:
+            return None
+        result = self.expander.run(window, frame)
+        self._expand_state = result.message
+        if result.action is ExpandAction.WAIT:
+            # 扩建计时中 / 已到上限：让给"升建筑"
+            return None
+        if result.action is ExpandAction.BACKOFF:
+            if self.expander.badge_raised():
+                # 徽章还立着 = 底部不是常态的建筑列表，这时候点卡片会点错
+                self._set_state(f"[扩建] {result.message}（徽章还立着，这一轮不动）")
+                return Outcome(hold_s=60.0)
+            return None
+        if self.dry_run:
+            self._set_state(f"扩建（dry-run）：{result.message}")
+            return None
+        self._set_state(f"[扩建] {result.message}")
+        if result.ok:
+            return Outcome(progress=True, hold_s=result.hold_s)
+        return Outcome(hold_s=result.hold_s)
+
     def _expand_list(self, window) -> bool:
         """基地主界面 / 全景视图 → 点底部「基地建设」页签。"""
         if self.dry_run:
@@ -493,7 +543,13 @@ class UpgradeModule(Module):
 
     def _build_order(self) -> list[str]:
         entries = self._active_profile().get("build_order") or []
-        return [str(entry.get("name", "")) for entry in entries if entry.get("name")]
+        order = [str(entry.get("name", "")) for entry in entries if entry.get("name")]
+        if self.expander is not None:
+            # 扩建面板给出的必升建筑排最前面（清单由游戏给，代码里不写死）
+            missing = [name for name in self.expander.missing if name]
+            if missing:
+                order = missing + [name for name in order if name not in missing]
+        return order
 
     def _target_levels(self) -> dict[str, int]:
         entries = self._active_profile().get("build_order") or []
@@ -902,7 +958,8 @@ class UpgradeModule(Module):
         extra = ""
         if self._level_count or self._enhance_count:
             extra = f"，升级 {self._level_count} 次 / 强化 {self._enhance_count} 次"
+        expand = f" | 扩建 {self._expand_state}" if self.expander is not None and self._expand_state else ""
         return (
-            f"升本[{mode}/{self._queue_text()}]: {self._last_state}"
+            f"升本[{mode}/{self._queue_text()}]: {self._last_state}{expand}"
             f" | 下次 {self.ticker.next_in():.0f}s，本小时还剩 {left}/{self.max_per_hour}{extra}"
         )

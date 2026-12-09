@@ -1,0 +1,580 @@
+"""基地扩建（几本）流程。
+
+真机实测（2560x1600，2026-12-09，截图见 reports/ 与校准时的现场图）：
+
+    常态        左下角徽章是一张数字（几本），底部是建筑卡片
+      ↓ 从徽章中心按住左键向上拖 600px
+    拉起态      徽章变成「扩建」按钮，底部列表换成下一级可建建筑
+      ↓ 点一下徽章
+    扩建面板    「基地扩建」弹窗：
+                  扩建后繁荣度提升 / 该等级收益
+                  扩建条件  → 通用港口3 0/4、主力舰生产线 0/5
+                  资源 12万/28.89万、预计耗时 05:30:00
+                  [扩建] 按钮
+      ↓ 条件满足且资源够，点「扩建」
+    开始建造    扣资源 + 真正开始 5 小时 30 分的扩建
+
+**「扩建条件未全部满足」** 这条横条是权威信号：它出现就说明必升建筑没到位，
+此时「扩建」按钮是灰的，点了也没用。必升清单只在这里给，不写死在代码里。
+
+铁律（无人值守时错一次就是白费几小时）：
+
+  1. 只点「自己打开的面板」：armed 标记由本模块亲手打开才置位。
+  2. 条件没读清 / 资源不够，绝不点「扩建」——点灰按钮没意义，还容易误判。
+  3. 任何一步画面不符预期 → 拖回原位 / 关面板 + 退避 + 上报，不猜、不连点。
+  4. 一个 tick 只做一个动作，中间等动画。
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import time
+from dataclasses import dataclass, field
+from enum import StrEnum
+
+from ..core.digits import DigitReader
+from ..core.uimap import CardRow, PageMap
+
+log = logging.getLogger(__name__)
+
+PAGE = "基地建设"
+
+# 「基地扩建」弹窗标题的模板分（实测：面板开 1.000，没开 ≤ 0.60）
+MODAL_THRESHOLD = 0.90
+# 左侧「扩建效果」面板标题的模板分（实测：预览态 1.000，其它画面 ≤ 0.58）
+PREVIEW_THRESHOLD = 0.90
+
+_COUNTDOWN_RE = re.compile(r"(\d{1,3}):(\d{2}):(\d{2})")
+_COST_RE = re.compile(r"([\d.]+)\s*万?\s*[/／]\s*([\d.]+)\s*万")
+
+
+def parse_countdown(text: str) -> int | None:
+    """「05:30:00」→ 19800 秒。认不出或数不合理返回 None。"""
+    normalized = (text or "").replace("：", ":")
+    match = _COUNTDOWN_RE.search(normalized)
+    if not match:
+        return None
+    hours, minutes, seconds = (int(group) for group in match.groups())
+    if minutes > 59 or seconds > 59:
+        return None
+    return hours * 3600 + minutes * 60 + seconds
+
+
+def format_seconds(seconds: int | None) -> str:
+    if seconds is None:
+        return "未知"
+    hours, rest = divmod(max(0, int(seconds)), 3600)
+    minutes, secs = divmod(rest, 60)
+    return f"{hours:02d}:{minutes:02d}:{secs:02d}"
+
+
+def parse_cost(text: str) -> tuple[float, float] | None:
+    """「12万/28.89万」→ (现有的 12, 需要的 28.89)。"""
+    match = _COST_RE.search(text or "")
+    if not match:
+        return None
+    try:
+        have, need = float(match.group(1)), float(match.group(2))
+    except ValueError:  # pragma: no cover - 正则已保证是数字
+        return None
+    return have, need
+
+
+class ExpandState(StrEnum):
+    """扩建界面处在哪一步。"""
+
+    MODAL_UNMET = "扩建条件未满足"
+    MODAL_READY = "可扩建"
+    MODAL_READING = "扩建面板(条件读不出)"
+    READY = "徽章已拉起"
+    NORMAL = "常态"
+    UNKNOWN = "未知"
+
+
+class ExpandAction(StrEnum):
+    """这一轮该做什么（和实际点击分开，方便离线单测）。"""
+
+    WAIT = "等"
+    DRAG_UP = "拉起徽章"
+    OPEN_MODAL = "打开扩建面板"
+    CLOSE_MODAL = "关掉扩建面板"
+    SUBMIT = "点扩建"
+    CANCEL = "拖回原状"
+    BACKOFF = "刚失败，先不碰"
+
+
+@dataclass
+class Condition:
+    """扩建条件里的一栋必升建筑。"""
+
+    name: str
+    cur: int | None = None
+    need: int | None = None
+
+    @property
+    def satisfied(self) -> bool:
+        if self.cur is None or self.need is None:
+            return False
+        return self.cur >= self.need
+
+    @property
+    def label(self) -> str:
+        if self.cur is None or self.need is None:
+            return self.name
+        return f"{self.name} {self.cur}/{self.need}"
+
+
+@dataclass
+class ExpandSnapshot:
+    state: ExpandState = ExpandState.UNKNOWN
+    level: int | None = None
+    conditions: list[Condition] = field(default_factory=list)
+    warn: bool = False              # 看到「扩建条件未全部满足」横条
+    duration_s: int | None = None   # 扩建预计耗时
+    cost_have: float | None = None
+    cost_need: float | None = None
+    modal_score: float = 0.0
+
+    @property
+    def missing(self) -> list[str]:
+        # 看到「条件未全部满足」横条时，清单里的建筑都该补（横条是权威信号，
+        # 条件数字的 OCR 偶尔会把 0/4 读成 10/4）。没横条时按数字判断。
+        if self.warn:
+            return [item.name for item in self.conditions]
+        return [item.name for item in self.conditions if not item.satisfied]
+
+    @property
+    def conditions_ok(self) -> bool:
+        if self.warn or not self.conditions:
+            return False
+        return all(item.satisfied for item in self.conditions)
+
+    @property
+    def cost_ok(self) -> bool | None:
+        """None = 没读到资源，不代表够。"""
+        if self.cost_have is None or self.cost_need is None:
+            return None
+        return self.cost_have >= self.cost_need
+
+    @property
+    def label(self) -> str:
+        level = f"{self.level} 本" if self.level is not None else "本数未知"
+        if self.state in (ExpandState.MODAL_UNMET, ExpandState.MODAL_READY, ExpandState.MODAL_READING):
+            conds = "、".join(item.label for item in self.conditions) or "条件未读到"
+            return f"扩建面板（{level}）：{conds}"
+        return f"{self.state.value}（{level}）"
+
+
+@dataclass
+class ExpandResult:
+    action: ExpandAction
+    snapshot: ExpandSnapshot
+    ok: bool = False
+    message: str = ""
+    hold_s: float | None = None
+
+    @property
+    def active(self) -> bool:
+        """True = 这一轮扩建这边动了手（外部不该再去做别的事）。"""
+        return self.action not in (ExpandAction.WAIT, ExpandAction.BACKOFF)
+
+
+def decide(
+    snapshot: ExpandSnapshot,
+    *,
+    armed: bool,
+    allow: bool = True,
+    max_level: int = 8,
+) -> ExpandAction:
+    """纯决策：看到什么状态 + 面板是不是自己打开的 → 下一步干什么。
+
+    max_level = 0 表示不设上限（8 本以后继续扩）。
+    """
+    state = snapshot.state
+
+    if state is ExpandState.MODAL_UNMET:
+        # 必升没到位（或资源不够）：关面板，让上层去补建筑
+        return ExpandAction.CLOSE_MODAL
+
+    if state is ExpandState.MODAL_READY:
+        # 条件齐了：只点自己打开的面板；别人开的就原样关掉
+        if not armed:
+            return ExpandAction.CLOSE_MODAL
+        return ExpandAction.SUBMIT if snapshot.cost_ok is not False else ExpandAction.CLOSE_MODAL
+
+    if state is ExpandState.MODAL_READING:
+        # 条件没读清：绝不点扩建，关掉重来
+        return ExpandAction.CLOSE_MODAL
+
+    if state is ExpandState.READY:
+        return ExpandAction.OPEN_MODAL if allow else ExpandAction.CANCEL
+
+    if state is ExpandState.NORMAL:
+        if not allow:
+            return ExpandAction.WAIT
+        level = snapshot.level
+        if max_level > 0 and level is not None and level >= max_level:
+            return ExpandAction.WAIT
+        return ExpandAction.DRAG_UP
+
+    return ExpandAction.WAIT
+
+
+class Expander:
+    """扩建的画面读取 + 动作执行。
+
+    run() 每次只做一个动作，返回结果；调用方按 ExpandResult.active 决定
+    这一轮还要不要去做别的事。
+    """
+
+    def __init__(
+        self,
+        ctx,
+        *,
+        dry_run: bool = True,
+        allow: bool = True,
+        max_level: int = 8,
+        settle_s: float = 2.5,
+        submit_wait_s: float = 2.5,
+        retry_s: float = 900.0,
+    ) -> None:
+        self.ctx = ctx
+        self.dry_run = dry_run
+        self.allow = allow
+        self.max_level = max_level
+        self.settle_s = settle_s
+        self.submit_wait_s = submit_wait_s
+        self.retry_s = retry_s
+        self.digits = DigitReader()
+        self.armed = False
+        self.level: int | None = None
+        # 扩建面板给出的必升清单（升级模块会优先补这些）
+        self.missing: list[str] = []
+        self.last_snapshot = ExpandSnapshot()
+        self._blocked_until = 0.0
+        self._last_label = ""
+        self._warned_digit_at = 0.0
+
+        store = getattr(ctx, "state", None)
+        try:
+            saved = store.get("base_level") if store is not None else None
+            if isinstance(saved, int) and saved > 0:
+                self.level = saved
+        except Exception:  # pragma: no cover - 状态文件坏掉不影响识别
+            pass
+
+    # ---------------- 读画面 ----------------
+    @property
+    def uimap(self):
+        return getattr(self.ctx, "uimap", None)
+
+    def badge_raised(self) -> bool:
+        """徽章是否还立着（拉起态/面板态）。立着时底部建筑列表不是常态布局。"""
+        return self.last_snapshot.state in (
+            ExpandState.READY,
+            ExpandState.MODAL_UNMET,
+            ExpandState.MODAL_READY,
+            ExpandState.MODAL_READING,
+        )
+
+    def _page(self) -> PageMap | None:
+        uimap = self.uimap
+        return uimap.page(PAGE) if uimap is not None else None
+
+    def read_level(self, frame, *, remember: bool = True) -> int | None:
+        """徽章上的「几本」= 模板匹配（美术字，OCR 认不出）。
+
+        remember=False 用于「拉起/预览/面板」态：那时候徽章显示的是**下一级**数字，
+        记进 self.level 会让 8 本门槛判断整体偏移一级。
+        """
+        page = self._page()
+        element = page.find("base_level") if page else None
+        if element is None or frame is None:
+            return None
+        box = element.px(frame.width, frame.height)
+        number, score = self.digits.read(frame.image, box)
+        if number is not None and remember:
+            self.level = number
+            log.debug("基地等级 %s（模板分 %.3f）", number, score)
+        return number
+
+    def _read_conditions(self, page: PageMap, frame) -> list[Condition]:
+        element = page.find("expand_conditions")
+        if element is None or self.uimap is None:
+            return []
+        rows: list[CardRow] = self.uimap.read_cards(
+            frame, element, self.ctx.ocr, scale=1.6, row_tol=45
+        )
+        return [Condition(row.name, row.cur, row.total) for row in rows]
+
+    def _text_ok(self, page: PageMap, frame, name: str) -> tuple[bool, str]:
+        element = page.find(name)
+        if element is None or self.uimap is None:
+            return False, ""
+        texts, ok = self.uimap.read_text(frame, element, self.ctx.ocr, min_score=0.35)
+        return ok, "".join(texts)
+
+    def inspect(self, frame) -> ExpandSnapshot:
+        """看画面：扩建面板打开 / 徽章已拉起 / 常态。"""
+        page = self._page()
+        if page is None or frame is None or self.uimap is None:
+            return ExpandSnapshot()
+
+        snapshot = ExpandSnapshot()
+
+        # 1) 「基地扩建」面板：模板 20ms 就能判，打开时优先认它
+        modal_el = page.find("expand_modal")
+        score = self.uimap.match_element(frame.image, modal_el) if modal_el else 0.0
+        snapshot.modal_score = score
+        if score >= MODAL_THRESHOLD:
+            snapshot.level = self.read_level(frame, remember=False)
+            snapshot.conditions = self._read_conditions(page, frame)
+            warned, _text = self._text_ok(page, frame, "expand_cond_warn")
+            snapshot.warn = warned
+            _ok, duration = self._text_ok(page, frame, "expand_duration")
+            snapshot.duration_s = parse_countdown(duration)
+            _ok, cost = self._text_ok(page, frame, "expand_cost")
+            parsed = parse_cost(cost)
+            if parsed is not None:
+                snapshot.cost_have, snapshot.cost_need = parsed
+            if warned or snapshot.missing:
+                snapshot.state = ExpandState.MODAL_UNMET
+            elif snapshot.conditions_ok:
+                snapshot.state = ExpandState.MODAL_READY
+            else:
+                snapshot.state = ExpandState.MODAL_READING
+            return snapshot
+
+        # 2) 左侧「扩建效果」面板 = 徽章已经拉到位的预览态
+        preview_el = page.find("expand_preview")
+        preview_score = self.uimap.match_element(frame.image, preview_el) if preview_el else 0.0
+        if preview_score >= PREVIEW_THRESHOLD:
+            snapshot.level = self.read_level(frame, remember=False)
+            snapshot.state = ExpandState.READY
+            return snapshot
+
+        # 3) 徽章文字「扩建」= 已经拉起来了
+        if self._badge_says_expand(page, frame):
+            snapshot.level = self.read_level(frame, remember=False)
+            snapshot.state = ExpandState.READY
+            return snapshot
+
+        # 4) 徽章数字 = 常态
+        level = self.read_level(frame)
+        snapshot.level = level
+        if level is not None:
+            snapshot.state = ExpandState.NORMAL
+            return snapshot
+
+        # 其它都对不上：多半是徽章数字缺模板（升到 7 本还没抓 digit_7 之类）。
+        # 按「常态 + 上次读到的等级」处理，拉起徽章后还有 OCR 兜一层。
+        self._warn_missing_digit()
+        snapshot.level = self.level
+        snapshot.state = ExpandState.NORMAL
+        return snapshot
+
+    def _badge_says_expand(self, page: PageMap, frame) -> bool:
+        ok, _text = self._text_ok(page, frame, "expand_badge")
+        return ok
+
+    def _warn_missing_digit(self) -> None:
+        now = time.monotonic()
+        if now - self._warned_digit_at < 600.0:
+            return
+        self._warned_digit_at = now
+        log.warning(
+            "基地等级读不出（缺数字模板？）：校准中心 → 基地建设 → base_level → 抓当前数字。"
+            "当前按「上次读到 %s 本」处理",
+            self.level,
+        )
+
+    # ---------------- 动作 ----------------
+    def run(self, window, frame) -> ExpandResult:
+        """看画面 → 决定 → 最多做一个动作。"""
+        if time.monotonic() < self._blocked_until:
+            left = self._blocked_until - time.monotonic()
+            return ExpandResult(
+                ExpandAction.BACKOFF,
+                self.last_snapshot,
+                message=f"扩建刚失败，{left:.0f} 秒后再试",
+            )
+
+        snapshot = self.inspect(frame)
+        self.last_snapshot = snapshot
+        action = decide(snapshot, armed=self.armed, allow=self.allow, max_level=self.max_level)
+        result = self._execute(action, snapshot, window, frame)
+        if result.message and result.message != self._last_label:
+            log.info("[扩建] %s", result.message)
+            self._last_label = result.message
+        return result
+
+    def _execute(self, action: ExpandAction, snapshot: ExpandSnapshot, window, frame) -> ExpandResult:
+        if action is ExpandAction.WAIT:
+            return ExpandResult(action, snapshot, message=snapshot.label)
+
+        if action is ExpandAction.BACKOFF:  # pragma: no cover - run() 里已经拦下
+            return ExpandResult(action, snapshot)
+
+        if action is ExpandAction.DRAG_UP:
+            if self.dry_run:
+                return ExpandResult(
+                    action, snapshot, message=f"dry-run：会拉起徽章（{snapshot.label}）", hold_s=60.0
+                )
+            if not self._drag("expand_drag", up=True):
+                return self._fail(action, snapshot, "没找到 expand_drag（徽章）元素")
+            after = self._grab(window)
+            state = self.inspect(after) if after is not None else ExpandSnapshot()
+            if state.state not in (ExpandState.READY, ExpandState.MODAL_UNMET,
+                                   ExpandState.MODAL_READY, ExpandState.MODAL_READING):
+                self._drag("expand_drag", up=False)
+                return self._blocked(action, state, "拖起徽章后没出现「扩建」，已复位")
+            return ExpandResult(action, state, ok=True, message=f"徽章已拉起（{state.label}）", hold_s=1.0)
+
+        if action is ExpandAction.OPEN_MODAL:
+            if self.dry_run:
+                return ExpandResult(action, snapshot, message="dry-run：会点徽章打开扩建面板", hold_s=60.0)
+            if not self._click_badge(window):
+                return self._fail(action, snapshot, "没找到徽章点击点")
+            after = self._grab(window)
+            state = self.inspect(after) if after is not None else ExpandSnapshot()
+            if state.state in (ExpandState.MODAL_UNMET, ExpandState.MODAL_READY,
+                               ExpandState.MODAL_READING):
+                self.armed = True
+                return ExpandResult(
+                    action, state, ok=True, message=f"扩建面板已打开（{state.label}）", hold_s=1.0
+                )
+            self._drag("expand_drag", up=False)
+            return self._blocked(action, state, f"点徽章后没出现扩建面板（{state.label}），已复位")
+
+        if action is ExpandAction.CLOSE_MODAL:
+            missing = snapshot.missing
+            if missing:
+                self.missing = missing
+            if self.dry_run:
+                return ExpandResult(
+                    action, snapshot, message=f"dry-run：会关掉扩建面板（{snapshot.label}）", hold_s=60.0
+                )
+            if not self._click("expand_modal_close", window):
+                return self._fail(action, snapshot, "没找到扩建面板的关闭按钮")
+            self.armed = False
+            after = self._grab(window)
+            still = self.inspect(after) if after is not None else ExpandSnapshot()
+            if still.state in (ExpandState.MODAL_UNMET, ExpandState.MODAL_READY, ExpandState.MODAL_READING):
+                return self._blocked(action, still, "扩建面板关不掉")
+            # 面板是从"拉起态"点开的，关掉后徽章还立着，要拖回去才算收拾干净
+            if still.state is ExpandState.READY:
+                self._drag("expand_drag", up=False)
+                after = self._grab(window)
+                still = self.inspect(after) if after is not None else still
+                if still.state is ExpandState.READY:
+                    return self._blocked(action, still, "扩建面板关了，但徽章拖不回原位")
+            if missing:
+                self._block(action, f"必升没到位（{'、'.join(missing)}），先去补建筑")
+            else:
+                self._block(action, f"扩建条件读不出或资源不够（{snapshot.label}），先不扩")
+            return ExpandResult(action, still, ok=True, message=self._last_label, hold_s=2.0)
+
+        if action is ExpandAction.SUBMIT:
+            if not self.armed:
+                return ExpandResult(action, snapshot, message="面板不是本模块打开的，不点扩建")
+            if self.dry_run:
+                return ExpandResult(action, snapshot, message="dry-run：会点「扩建」（真的扣资源）", hold_s=60.0)
+            if not self._click("expand_submit", window):
+                return self._fail(action, snapshot, "没找到「扩建」按钮")
+            time.sleep(self.submit_wait_s)
+            after = self._grab(window)
+            state = self.inspect(after) if after is not None else ExpandSnapshot()
+            self.armed = False
+            if state.state in (ExpandState.MODAL_UNMET, ExpandState.MODAL_READY, ExpandState.MODAL_READING):
+                return self._blocked(action, state, f"点了「扩建」面板还开着（{state.label}）")
+            self.missing = []
+            new_level = (self.level + 1) if self.level is not None else None
+            if new_level is not None:
+                self.level = new_level
+            self._remember(self.level, snapshot.duration_s)
+            return ExpandResult(
+                action,
+                state,
+                ok=True,
+                message=f"已点扩建，预计耗时 {format_seconds(snapshot.duration_s)}",
+                hold_s=30.0,
+            )
+
+        # CANCEL：把拉起来的徽章拖回原位
+        if self.dry_run:
+            return ExpandResult(action, snapshot, message="dry-run：会把徽章拖回原位", hold_s=30.0)
+        self.armed = False
+        if not self._drag("expand_drag", up=False):
+            return self._fail(action, snapshot, "没找到 expand_drag（徽章）元素")
+        after = self._grab(window)
+        state = self.inspect(after) if after is not None else ExpandSnapshot()
+        return ExpandResult(action, state, ok=True, message=f"已把徽章拖回原位（{state.label}）", hold_s=1.0)
+
+    # ---------------- 底层 ----------------
+    def _drag(self, element_name: str, *, up: bool) -> bool:
+        page = self._page()
+        element = page.find(element_name) if page else None
+        window = self.ctx.window()
+        if element is None or window is None:
+            return False
+        width, height = window.size
+        (x1, y1), (x2, y2) = element.drag_points(width, height)
+        if not up:
+            # 反方向拖回去：起点不变，纵向取反
+            x2, y2 = x1, y1 - element.dy
+        self.ctx.input.drag(x1, y1, x2, y2)
+        time.sleep(self.settle_s)
+        return True
+
+    def _click_badge(self, window) -> bool:
+        page = self._page()
+        element = page.find("expand_drag") if page else None
+        if element is None:
+            return False
+        width, height = window.size
+        x, y = element.center(width, height)
+        self.ctx.input.click(x, y)
+        time.sleep(self.settle_s)
+        return True
+
+    def _click(self, element_name: str, window) -> bool:
+        page = self._page()
+        element = page.find(element_name) if page else None
+        if element is None:
+            return False
+        width, height = window.size
+        x, y = element.center(width, height)
+        self.ctx.input.click(x, y)
+        time.sleep(self.settle_s)
+        return True
+
+    def _grab(self, window):
+        return self.ctx.capturer.grab(window)
+
+    def _remember(self, level: int | None, duration_s: int | None) -> None:
+        store = getattr(self.ctx, "state", None)
+        if store is None:
+            return
+        try:
+            store.update(
+                {
+                    "base_level": level,
+                    "expand_submitted_at": time.time(),
+                    "expand_duration_s": duration_s,
+                },
+                flush=True,
+            )
+        except Exception as exc:  # pragma: no cover - 磁盘问题才走到
+            log.debug("记扩建状态失败: %s", exc)
+
+    def _block(self, action: ExpandAction, message: str) -> None:
+        self._blocked_until = time.monotonic() + self.retry_s
+        self._last_label = f"{message}；{self.retry_s:.0f} 秒内不再试扩建"
+
+    def _blocked(self, action: ExpandAction, snapshot: ExpandSnapshot, message: str) -> ExpandResult:
+        self._block(action, message)
+        return ExpandResult(action, snapshot, message=self._last_label)
+
+    def _fail(self, action: ExpandAction, snapshot: ExpandSnapshot, message: str) -> ExpandResult:
+        return self._blocked(action, snapshot, message)

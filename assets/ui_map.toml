@@ -167,13 +167,12 @@ to = "基地主界面"
 name = "base_level"
 type = "digit"
 box = [
-    0.015,
-    0.82,
+    0.02,
+    0.825,
     0.075,
-    0.93,
+    0.935,
 ]
-note = "左下徽章数字（模板匹配，模板在 assets/templates/digits）"
-optional = true
+note = "左下徽章里的基地等级数字（美术字，模板匹配，模板在 assets/templates/digits）"
 
 [[pages."基地建设".elements]]
 name = "expand_drag"
@@ -184,45 +183,123 @@ box = [
     0.08,
     0.93,
 ]
-note = "从徽章中心按住左键向上拖，徽章变「扩建」"
+note = "从徽章中心按住左键向上拖 600px，徽章变「扩建」；拖回来复位"
 dx = 0
 dy = -600
-
-[[pages."基地建设".elements]]
-name = "expand_button"
-type = "button"
-box = [
-    0.437,
-    0.723,
-    0.563,
-    0.782,
-]
-note = "底部「扩建」确认按钮（扩建计时中变灰）"
-optional = true
-
-[[pages."基地建设".elements]]
-name = "expand_countdown"
-type = "text"
-box = [
-    0.44,
-    0.7,
-    0.56,
-    0.726,
-]
-expect = "\\d{1,3}:\\d{2}:\\d{2}"
-note = "扩建倒计时"
-optional = true
 
 [[pages."基地建设".elements]]
 name = "expand_cost"
 type = "text"
 box = [
-    0.437,
+    0.46,
     0.676,
-    0.563,
-    0.702,
+    0.55,
+    0.712,
 ]
-note = "扩建消耗（当前/需求）"
+note = "扩建消耗（现有/需要），不够就不点扩建"
+optional = true
+
+[[pages."基地建设".elements]]
+name = "expand_preview"
+type = "image"
+box = [
+    0.004,
+    0.21,
+    0.075,
+    0.252,
+]
+template = "anchor_expand_preview"
+note = "左侧「扩建效果」面板标题：徽章拉起后的预览态（实测 1.000，其它 ≤0.58）"
+optional = true
+
+[[pages."基地建设".elements]]
+name = "expand_badge"
+type = "text"
+box = [
+    0.012,
+    0.815,
+    0.085,
+    0.94,
+]
+expect = "扩建"
+note = "拉起后徽章上的「扩建」两个字（OCR，用来区分拉起态）"
+optional = true
+
+[[pages."基地建设".elements]]
+name = "expand_modal"
+type = "image"
+box = [
+    0.324,
+    0.193,
+    0.406,
+    0.235,
+]
+template = "anchor_expand_modal"
+note = "「基地扩建」面板标题（实测 1.000，其它画面 ≤0.60）"
+optional = true
+
+[[pages."基地建设".elements]]
+name = "expand_modal_close"
+type = "button"
+box = [
+    0.646,
+    0.186,
+    0.688,
+    0.228,
+]
+note = "扩建面板右上角 X"
+optional = true
+
+[[pages."基地建设".elements]]
+name = "expand_cond_warn"
+type = "text"
+box = [
+    0.408,
+    0.478,
+    0.592,
+    0.518,
+]
+expect = "条件"
+note = "「扩建条件未全部满足」横条：出现就是必升没到位，扩建按钮是灰的"
+optional = true
+
+[[pages."基地建设".elements]]
+name = "expand_conditions"
+type = "list"
+box = [
+    0.326,
+    0.592,
+    0.684,
+    0.672,
+]
+rows = 2
+cols = 2
+note = "扩建条件清单：必升建筑 + 当前/要求等级（代码里不写死建筑表）"
+optional = true
+
+[[pages."基地建设".elements]]
+name = "expand_duration"
+type = "text"
+box = [
+    0.46,
+    0.706,
+    0.55,
+    0.74,
+]
+expect = "\\d{1,3}:\\d{2}:\\d{2}"
+note = "扩建预计耗时（不是运行中的倒计时）"
+optional = true
+
+[[pages."基地建设".elements]]
+name = "expand_submit"
+type = "button"
+box = [
+    0.468,
+    0.736,
+    0.532,
+    0.778,
+]
+note = "面板底部「扩建」按钮（条件不满足时是灰的）"
 optional = true
 
 [pages."建筑详情"]

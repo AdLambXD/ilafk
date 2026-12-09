@@ -340,10 +340,12 @@ class UiMap:
         page = self.page(page_name)
         return page.of_type("button", "back") if page else []
 
-    def read_cards(self, frame, element: Element, ocr, scale: float = 1.6) -> list[CardRow]:
+    def read_cards(self, frame, element: Element, ocr, scale: float = 1.6, row_tol: int = 24) -> list[CardRow]:
         """读 list 元素里的建筑卡片：名字 + 当前/满级 + 点击坐标。
 
         视觉顺序 = 先按行（y 分带）再按列（x），和 OCR 返回顺序无关。
+        row_tol 是「等级数字和名字算同一张卡片」的最大纵向像素差：
+        建设页底部卡片 24px 够用，扩建面板里名字在上、等级在下要放宽容差。
         """
         import cv2
 
@@ -377,7 +379,7 @@ class UiMap:
         for text, cx, cy in names:
             best: tuple[int, int, int] | None = None
             for level_x, level_y, cur, total in levels:
-                if abs(level_y - cy) > 24 or level_x < cx:
+                if abs(level_y - cy) > row_tol or level_x < cx:
                     continue
                 distance = level_x - cx
                 if distance > 420:

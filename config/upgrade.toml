@@ -43,3 +43,14 @@ skip_ttl_s = 3600
 [upgrades]
 # 保护名单：模糊匹配，永不自动升级
 locked_buildings = []
+
+[expand]
+# 基地扩建（几本）：拉起左下角徽章 → 预览 → 确认。
+# 流程见 src/ilafk/modules/expand.py 顶部；元素在 assets/ui_map.toml 的「基地建设」页。
+enabled = true
+# 到几本就不再自动扩建（0 = 不设上限，8 本以后也继续扩）
+max_level = 8
+# 点了确认后等多久再判倒计时（扣资源 + 弹倒计时有动画）
+confirm_wait_s = 3.0
+# 一次扩建失败（按钮没反应/没出现预览/没出现倒计时）后多久再试
+retry_s = 900.0
