@@ -147,3 +147,21 @@ def test_choose_card_order_skip_locked_targets():
 )
 def test_detail_action_priority(level_ratio, enhance_ratio, expected):
     assert detail_action(level_ratio, enhance_ratio) == expected
+
+
+def test_must_build_never_falls_back_to_other_buildings():
+    """扩建面板给了必升清单时：清单里的都升不动就等，不许去点别的建筑。"""
+    cards = [
+        Card("舰队通讯中心", 100, 100, cur=0, total=5),
+        Card("通用港口3", 200, 200, cur=1, total=4),
+        Card("主力舰生产线", 300, 300, cur=0, total=5),
+    ]
+    missing = ["主力舰生产线", "通用港口3"]
+
+    # 必升建筑都可点 → 按必升顺序来
+    assert choose_card(cards, order=missing, strict=True).name == "主力舰生产线"
+
+    # 必升建筑都在排队/没资源（skip 里）→ 宁可返回 None，也不点舰队通讯中心
+    assert choose_card(cards, order=missing, skip=set(missing), strict=True) is None
+    # 非严格模式才会退化成"第一张能升的"——这是之前的浪费行为
+    assert choose_card(cards, order=missing, skip=set(missing)).name == "舰队通讯中心"

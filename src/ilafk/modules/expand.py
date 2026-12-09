@@ -273,6 +273,9 @@ class Expander:
             saved = store.get("base_level") if store is not None else None
             if isinstance(saved, int) and saved > 0:
                 self.level = saved
+            saved_missing = store.get("must_build") if store is not None else None
+            if isinstance(saved_missing, list):
+                self.missing = [str(name) for name in saved_missing if name]
         except Exception:  # pragma: no cover - 状态文件坏掉不影响识别
             pass
 
@@ -494,6 +497,7 @@ class Expander:
             missing = snapshot.missing
             if missing:
                 self.missing = missing
+                self._remember_missing()
             if self.dry_run:
                 return ExpandResult(
                     action, snapshot, message=f"dry-run：会关掉扩建面板（{snapshot.label}）", hold_s=60.0
@@ -535,6 +539,7 @@ class Expander:
             if state.state in (ExpandState.MODAL_UNMET, ExpandState.MODAL_READY, ExpandState.MODAL_READING):
                 return self._blocked(action, state, f"点了「扩建」面板还开着（{state.label}）")
             self.missing = []
+            self._remember_missing()
             new_level = (self.level + 1) if self.level is not None else None
             if new_level is not None:
                 self.level = new_level
@@ -664,6 +669,16 @@ class Expander:
             )
         except Exception as exc:  # pragma: no cover - 磁盘问题才走到
             log.debug("记扩建状态失败: %s", exc)
+
+    def _remember_missing(self) -> None:
+        """必升清单落到 state.json：重启后不用再开一次扩建面板才知道要补什么。"""
+        store = getattr(self.ctx, "state", None)
+        if store is None:
+            return
+        try:
+            store.update({"must_build": list(self.missing)}, flush=True)
+        except Exception as exc:  # pragma: no cover - 磁盘问题才走到
+            log.debug("记必升清单失败: %s", exc)
 
     def _block(self, action: ExpandAction, message: str, seconds: float | None = None) -> None:
         delay = self.retry_s if seconds is None else float(seconds)

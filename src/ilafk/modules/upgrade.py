@@ -675,8 +675,18 @@ class UpgradeModule(Module):
             locked=self._locked_buildings(),
             skip=self._active_skip(),
             targets=self._target_levels(),
+            # 扩建面板给了必升清单时一律按清单来：清单里的都升不动就等，
+            # 不去点别的建筑（用户要求：优先必升，别的地方一点资源都别浪费）
+            strict=bool(self._must_build_names()) or bool(self._active_profile().get("strict")),
         )
         if card is None:
+            missing = self._must_build_names()
+            if missing:
+                self._set_state(
+                    f"必升建筑暂时升不动（{'、'.join(missing)} 在建造队列或资源不够），"
+                    f"只等它们，不碰其它建筑"
+                )
+                return Outcome(hold_s=max(60.0, self.enhance_wait_s / 2))
             self._set_state(f"没有可点建筑（{len(cards)} 张卡片：已到目标等级/休整中）")
             return Outcome(hold_s=self.enhance_wait_s)
         if self.dry_run:
@@ -685,9 +695,14 @@ class UpgradeModule(Module):
         try:
             self.ctx.input.click(card.cx, card.cy)
         except ActionBlocked as exc:
-            # 卡片坐标撞上禁点区（比如 OCR 偏了一点点）：跳过这张，别让整轮异常
-            self._skip_card(card.name, 300)
-            self._set_state(f"「{card.label}」坐标落在禁点区（{exc}），跳过")
+            text = str(exc)
+            if "禁点" in text:
+                # 卡片坐标撞上禁点区（比如 OCR 偏了一点点）：跳过这张
+                self._skip_card(card.name, 300)
+                self._set_state(f"「{card.label}」坐标落在禁点区（{text}），跳过")
+            else:
+                # 真人操作 / 不在前台：不跳卡片，下一轮再来
+                self._set_state(f"这一轮先不动（{text}）")
             return Outcome(hold_s=5.0)
         self._settle()
         after = self.ctx.capturer.grab(window)
