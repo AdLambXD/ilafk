@@ -589,7 +589,28 @@ class UpgradeModule(Module):
             self._skip[name] = time.time() + float(self.skip_ttl_s if ttl is None else ttl)
 
     def _scan_cards(self, frame) -> list[Card]:
-        """OCR 底部区域条，得到「名字 + 当前/满级 + 点击坐标」。"""
+        """OCR 底部区域条，得到「名字 + 当前/满级 + 点击坐标」。
+
+        优先用 ui_map 里「基地建设」的 cards 列表区（实测覆盖三行卡片），
+        没标定才退回老的 regions.toml card_area。
+        """
+        rows = self._uimap_cards(frame)
+        if rows is not None:
+            return [
+                Card(name=row.name, cx=row.cx, cy=row.cy, cur=row.cur, total=row.total)
+                for row in rows
+            ]
+        return self._scan_cards_legacy(frame)
+
+    def _uimap_cards(self, frame):
+        uimap = getattr(self.ctx, "uimap", None)
+        page = uimap.page("基地建设") if uimap is not None else None
+        element = page.find("cards") if page else None
+        if element is None or frame is None or uimap is None:
+            return None
+        return uimap.read_cards(frame, element, self.ctx.ocr)
+
+    def _scan_cards_legacy(self, frame) -> list[Card]:
         got = self._ocr_region(frame, R_CARDS, scale=1.6)
         if got is None:
             return []
