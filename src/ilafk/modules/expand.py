@@ -324,10 +324,19 @@ class Expander:
         snapshot = ExpandSnapshot()
 
         # 1) 「基地扩建」面板：模板 20ms 就能判，打开时优先认它
+        #    （面板一开整个背景会被压暗，不能靠标题再确认页面）
         modal_el = page.find("expand_modal")
         score = self.uimap.match_element(frame.image, modal_el) if modal_el else 0.0
         snapshot.modal_score = score
-        if score >= MODAL_THRESHOLD:
+        modal_open = score >= MODAL_THRESHOLD
+
+        # 2) 面板没开时先确认真的在「基地建设」页：标题模板 20ms
+        if not modal_open:
+            title = page.find("anchor_title")
+            if title is None or self.uimap.match_element(frame.image, title) < 0.85:
+                return snapshot  # 不确定在建设页：只等不动，绝不拖徽章
+
+        if modal_open:
             snapshot.level = self.read_level(frame, remember=False)
             snapshot.conditions = self._read_conditions(page, frame)
             warned, _text = self._text_ok(page, frame, "expand_cond_warn")
@@ -346,7 +355,7 @@ class Expander:
                 snapshot.state = ExpandState.MODAL_READING
             return snapshot
 
-        # 2) 左侧「扩建效果」面板 = 徽章已经拉到位的预览态
+        # 3) 左侧「扩建效果」面板 = 徽章已经拉到位的预览态
         preview_el = page.find("expand_preview")
         preview_score = self.uimap.match_element(frame.image, preview_el) if preview_el else 0.0
         if preview_score >= PREVIEW_THRESHOLD:
@@ -354,13 +363,13 @@ class Expander:
             snapshot.state = ExpandState.READY
             return snapshot
 
-        # 3) 徽章文字「扩建」= 已经拉起来了
+        # 4) 徽章文字「扩建」= 已经拉起来了
         if self._badge_says_expand(page, frame):
             snapshot.level = self.read_level(frame, remember=False)
             snapshot.state = ExpandState.READY
             return snapshot
 
-        # 4) 徽章数字 = 常态
+        # 5) 徽章数字 = 常态
         level = self.read_level(frame)
         snapshot.level = level
         if level is not None:
