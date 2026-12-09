@@ -452,7 +452,7 @@ class UpgradeModule(Module):
         if not self.ticker.due():
             return
         try:
-            outcome = self._step()
+            outcome = self._step() or Outcome()
         except Exception as exc:
             self.note_error(f"升本异常: {exc}")
             self.ticker.reset(success=False)
@@ -505,7 +505,10 @@ class UpgradeModule(Module):
                 ExpandState.MODAL_BUILDING,
                 ExpandState.READY,
             ):
-                return self._expand_round(window, frame, expand_snapshot)
+                expanded = self._expand_round(window, frame, expand_snapshot)
+                # None = 扩建这边只是"等/退避"，让给下面的升建筑流程
+                if expanded is not None:
+                    return expanded
 
         self._view, kind = self._detect_view(frame)
         if self._view is View.OTHER:
