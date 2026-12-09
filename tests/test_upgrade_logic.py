@@ -19,6 +19,7 @@ from ilafk.modules.upgrade import (
     pick_button_box,
     queue_is_full,
     queue_watch_step,
+    strict_must_build,
 )
 
 
@@ -202,3 +203,59 @@ def test_must_build_never_falls_back_to_other_buildings():
     assert choose_card(cards, order=missing, skip=set(missing), strict=True) is None
     # 非严格模式才会退化成"第一张能升的"——这是之前的浪费行为
     assert choose_card(cards, order=missing, skip=set(missing)).name == "舰队通讯中心"
+
+
+@pytest.mark.parametrize(
+    ("must", "queue", "expected"),
+    [
+        # 没有必升清单 → 不需要严格
+        ([], (1, 2), False),
+        # 队列满 → 严格只点必升（点了也没位置）
+        (["主力舰生产线"], (2, 2), True),
+        # 队列有空位 → 允许按路线图升非必升（一栋必升在建造时另一格别浪费）
+        (["主力舰生产线"], (1, 2), False),
+        (["主力舰生产线"], (0, 2), False),
+        # 队列读不出 → 保守，只点必升
+        (["主力舰生产线"], None, True),
+    ],
+)
+def test_strict_must_build_depends_on_free_queue_slot(must, queue, expected):
+    assert strict_must_build(must, queue) is expected
+
+
+def test_maxed_building_in_order_is_skipped():
+    """路线图里挂着一栋已满级的建筑时，不能点它空转。"""
+    cards = [
+        Card("通用港口3", 100, 100, cur=4, total=4),   # 已满
+        Card("主力舰生产线", 200, 200, cur=3, total=5),
+    ]
+    order = ["通用港口3", "主力舰生产线"]
+    # 严格模式：跳过满级的那栋，选下一栋能升的必升
+    assert choose_card(cards, order=order, strict=True).name == "主力舰生产线"
+    # 只有满级的那栋在清单里 → 严格模式返回 None，别乱点
+    assert choose_card(cards, order=["通用港口3"], strict=True) is None
+
+
+def test_free_queue_slot_falls_back_to_roadmap_order():
+    """必升在建造（skip）时，队列有空位就按路线图点非必升。"""
+    cards = [
+        Card("舰队通讯中心", 100, 100, cur=1, total=5),
+        Card("金属炼化工厂", 200, 200, cur=0, total=5),
+        Card("主力舰生产线", 300, 300, cur=3, total=5),
+    ]
+    missing = ["主力舰生产线"]
+    order = [*missing, "金属炼化工厂", "舰队通讯中心"]
+
+    # 队列 1/2：必升在建造 → 按路线图先点金属炼化工厂
+    strict = strict_must_build(missing, (1, 2))
+    assert not strict
+    assert choose_card(cards, order=order, skip=set(missing), strict=strict).name == (
+        "金属炼化工厂"
+    )
+
+    # 队列 2/2：严格 → 只认必升清单，一个都不点
+    strict = strict_must_build(missing, (2, 2))
+    assert strict
+    strict_order = list(missing)
+    assert choose_card(cards, order=strict_order, skip=set(missing), strict=strict) is None
+

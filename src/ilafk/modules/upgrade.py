@@ -194,6 +194,20 @@ def queue_is_full(queue: tuple[int, int] | None) -> bool | None:
     return queue[0] >= queue[1]
 
 
+def strict_must_build(
+    must_build: list[str] | tuple[str, ...],
+    queue: tuple[int, int] | None,
+) -> bool:
+    """有必升清单时，本轮是否只许点必升。
+
+    用户要求：一栋必升在建造、队列还有空位时，空闲的那一格按路线图升非必升；
+    只有队列满（2/2）或读不出队列时才严格只点必升。
+    """
+    if not must_build:
+        return False
+    return queue_is_full(queue) is not False
+
+
 def queue_watch_step(
     queue: tuple[int, int] | None,
     unknown_reads: int = 0,
@@ -247,6 +261,8 @@ def choose_card(
     if order:
         for want in order:
             for card in usable:
+                if not card.upgradable:
+                    continue
                 if want in card.name or card.name in want:
                     return card
         if strict:
@@ -345,6 +361,8 @@ class UpgradeModule(Module):
         self._level_count = 0
         # 必升建筑允许用动员令「加速」（其它建筑一律不碰加速）
         self.accel_must_build = bool(strategy.get("accel_must_build", True))
+        # 必升建筑点完「升级」后，趁按钮变成「加速」当场烧动员令
+        self.accel_after_upgrade = bool(strategy.get("accel_after_upgrade", True))
         self.accel_max_per_hour = int(strategy.get("accel_max_per_hour", 12))
         self._accel_clicks: list[float] = []
         # 点完升级后的建造要跑很久，这段时间先去干别的
@@ -371,6 +389,10 @@ class UpgradeModule(Module):
         self._panel_open = False
         self._view = View.OTHER
         self._queue: tuple[int, int] | None = None
+        # 上次读到队列的时间：队列计数只有基地主界面读得到，回到建设页后
+        # 不能每轮都把它清成未知（否则"队列有空位"就永远用不上）。
+        self._queue_at = 0.0
+        self.queue_ttl_s = float(strategy.get("queue_ttl_s", 180))
         # 队列满时：回基地主界面盯队列（每 queue_poll_s 秒看一次）
         self._queue_watch = False
         # 队列刚空出来、还是没建筑可点 = 资源不够（不是队列满），别在两边反复跳
@@ -457,10 +479,12 @@ class UpgradeModule(Module):
             if self._view in (View.DETAIL, View.LIST_NO_ONEKEY, View.BUILD_LIST):
                 return self._back_to_overview(window, frame)
 
-        # 队列计数只在基地主界面底部显示；建设页同位置是港区计数，不能拿来当队列
-        self._queue = self._read_queue(
-            frame, page="基地主界面" if self._view is View.BASE_MAIN else None
-        )
+        # 队列计数只在基地主界面底部显示；建设页同位置是港区计数，不能拿来当队列。
+        # 读到了就记住（建设页读不到时保留上一次的值，超过 queue_ttl_s 才作废）。
+        if self._view is View.BASE_MAIN:
+            queue = self._read_queue(frame, page="基地主界面")
+            if queue is not None:
+                self._set_queue(queue)
 
         # 建设页先看扩建：计时中/到上限就照常去升建筑，可扩就先扩
         if (
@@ -473,7 +497,7 @@ class UpgradeModule(Module):
             if outcome is not None:
                 return outcome
 
-        step = decide(self._view, self._queue, enhance=self.enhance)
+        step = decide(self._view, self._known_queue(), enhance=self.enhance)
         return self._run_step(step, window, frame)
 
     # ---------------- 视图判断 ----------------
@@ -749,22 +773,34 @@ class UpgradeModule(Module):
         if not cards:
             self._set_state("底部没扫到建筑卡片，5 秒后重扫")
             return Outcome(hold_s=5.0)
+        missing = self._must_build_names()
+        # 队列有空位时允许按路线图升非必升（一栋必升在建造，另一格别空着）；
+        # 队列满或读不出时才严格只点必升。
+        strict = strict_must_build(missing, self._known_queue())
+        order = self._build_order()
+        if strict:
+            # 严格模式只认必升清单：_build_order 里还带着路线图建筑，
+            # 不砍掉的话"严格"其实挡不住它们。
+            order = list(missing)
         card = choose_card(
             cards,
-            order=self._build_order(),
+            order=order,
             locked=self._locked_buildings(),
             skip=self._active_skip(),
             targets=self._target_levels(),
-            # 扩建面板给了必升清单时一律按清单来：清单里的都升不动就等，
-            # 不去点别的建筑（用户要求：优先必升，别的地方一点资源都别浪费）
-            strict=bool(self._must_build_names()) or bool(self._active_profile().get("strict")),
+            strict=strict or bool(self._active_profile().get("strict")),
         )
         if card is None:
-            missing = self._must_build_names()
-            if missing:
+            queue_free = queue_is_full(self._known_queue()) is False
+            if missing and not queue_free:
                 blocked = (
                     f"必升建筑暂时升不动（{'、'.join(missing)} 在建造队列或资源不够），"
-                    "只等它们，不碰其它建筑"
+                    "队列满/未知，先不点其它建筑"
+                )
+            elif missing:
+                blocked = (
+                    "必升和路线图上的建筑这会儿都点不动"
+                    f"（{len(cards)} 张卡片：队列/资源/等级）"
                 )
             else:
                 blocked = f"没有可点建筑（{len(cards)} 张卡片：已到目标等级/休整中）"
@@ -795,7 +831,11 @@ class UpgradeModule(Module):
         after = self.ctx.capturer.grab(window)
         if after is not None and self._detect_view(after)[0] is View.DETAIL:
             self._last_card = card.name
-            self._set_state(f"已进入「{card.label}」详情")
+            extra = bool(missing) and not any(
+                name in card.name or card.name in name for name in missing
+            )
+            prefix = "必升正在队列里，空闲队列位按路线图升" if extra else "已进入"
+            self._set_state(f"{prefix}「{card.label}」详情")
             return Outcome(progress=True)
         self._set_state(f"点「{card.label}」没进详情，先跳过它")
         self._skip_card(card.name)
@@ -955,8 +995,12 @@ class UpgradeModule(Module):
             self._level_count += 1
             self._idle_streak = 0
             self._queue_free = False
+            self._bump_queue()
             time.sleep(1.0)
-            self._set_state(f"已点「升级」：{self._last_card or '?'}（累计 {self._level_count} 次）")
+            accel_note = self._accel_after_upgrade(window)
+            self._set_state(
+                f"已点「升级」：{self._last_card or '?'}{accel_note}（累计 {self._level_count} 次）"
+            )
             # 升级是长计时：先退回列表去点别的建筑，这个建筑过 level_wait_s 再回来
             self._skip_card(self._last_card or "", self.level_wait_s)
             self._leave_detail(window)
@@ -1010,6 +1054,48 @@ class UpgradeModule(Module):
         cutoff = time.time() - 3600
         self._accel_clicks = [t for t in self._accel_clicks if t > cutoff]
         return len(self._accel_clicks) < self.accel_max_per_hour
+
+    def _set_queue(self, queue: tuple[int, int] | None) -> None:
+        """记录队列读数（同时刷新时间戳）。"""
+        if queue is not None:
+            self._queue = queue
+            self._queue_at = time.time()
+
+    def _known_queue(self) -> tuple[int, int] | None:
+        """还没过期的队列读数；过期就当没读到（宁可保守只点必升）。"""
+        if self._queue is None:
+            return None
+        if time.time() - self._queue_at > self.queue_ttl_s:
+            return None
+        return self._queue
+
+    def _bump_queue(self) -> None:
+        """本节点了一次升级：本地的队列占用 +1（总数不变，回主界面会再校准）。"""
+        if self._queue is not None and self._queue[0] < self._queue[1]:
+            self._queue = (self._queue[0] + 1, self._queue[1])
+            self._queue_at = time.time()
+
+    def _accel_after_upgrade(self, window) -> str:
+        """必升建筑刚点完「升级」：等左边按钮变「加速」就当场烧动员令。
+
+        返回给日志用的后缀；不是必升 / 已达加速上限 / 按钮没变，返回空串，
+        交给后面的常规流程（下次进详情看到「加速」也会处理）。
+        """
+        if not self.accel_after_upgrade:
+            return ""
+        name = self._last_card or ""
+        if not self._may_accel(name) or not self._accel_rate_ok():
+            return ""
+        time.sleep(self.enhance_settle_s)
+        after = self.ctx.capturer.grab(window)
+        if after is None:
+            return ""
+        button = self._locate_button(after, LEVEL_SEARCH, R_LEVEL)
+        if button is None or not self._is_accel_label(self._label_in_box(after, button[0])):
+            return ""
+        before = len(self._accel_clicks)
+        self._accel_round(window, after)
+        return "；已用动员令加速" if len(self._accel_clicks) > before else ""
 
     def _accel_round(self, window, frame) -> Outcome:
         """建筑在建造中（左边按钮是「加速」）：必升建筑才点，点了要确认。"""
@@ -1131,8 +1217,8 @@ class UpgradeModule(Module):
             self._queue_unknown += 1
         else:
             self._queue_unknown = 0
-            self._queue = queue
-        going = queue_watch_step(self._queue, self._queue_unknown)
+            self._set_queue(queue)
+        going = queue_watch_step(self._known_queue(), self._queue_unknown)
         if going == "back_to_build":
             if queue is None:
                 self._set_state("主界面读不出队列计数，回建设页直接看")
@@ -1218,7 +1304,7 @@ class UpgradeModule(Module):
         after = self.ctx.capturer.grab(window) or frame
         queue = self._read_queue(after, page="基地主界面")
         if queue_is_full(queue):
-            self._queue = queue
+            self._set_queue(queue)
             return self._watch_queue(window, after, f"面板没开：队列已满（{self._queue_text()}）")
 
         view, kind = self._detect_view(after)
