@@ -28,6 +28,7 @@ import PIL.ImageTk
 from ..core import win32
 from ..core.capture import Capturer, Frame
 from ..core.config import Config
+from ..core.digits import DigitReader
 from ..core.ocr import OcrEngine
 from ..core.pages import PageDetector
 from ..core.paths import REPORT_DIR, TEMPLATES, UI_MAP_FILE, ensure_dirs
@@ -50,6 +51,7 @@ TYPE_LABEL = {
     "button": "点击区",
     "back": "返回区",
     "drag": "拖拽",
+    "digit": "数字(模板)",
 }
 TYPE_COLOR = {
     "anchor": "#ffd479",
@@ -59,6 +61,7 @@ TYPE_COLOR = {
     "button": "#ff8a3d",
     "back": "#ff5d5d",
     "drag": "#ff66cc",
+    "digit": "#66ffd9",
 }
 SAFE_NAME = re.compile(r"[^0-9A-Za-z_\u4e00-\u9fff]+")
 
@@ -87,6 +90,7 @@ class CalibrationCenter:
             messagebox.showwarning("界面地图读取失败", f"{UI_MAP_FILE}\n\n{exc}")
         self.profiles = Profiles()
         self.profiles.load(force=True)
+        self.digits = DigitReader()
 
         self.frame: Frame | None = None
         self.game = None
@@ -296,6 +300,7 @@ class CalibrationCenter:
         tk.Entry(props, textvariable=self.elem_dx, width=6).grid(row=2, column=1, sticky="w", padx=4)
         tk.Entry(props, textvariable=self.elem_dy, width=6).grid(row=2, column=1, sticky="e", padx=4)
         tk.Label(props, text="（dy 负数=向上拖）", fg="#8a97a3").grid(row=2, column=2, columnspan=3, sticky="w")
+        tk.Button(props, text="抓当前数字", command=self._capture_digit).grid(row=2, column=6, padx=6)
 
     # ---------------- 速本路线 ----------------
     def _build_routes_tab(self) -> None:
@@ -909,6 +914,35 @@ class CalibrationCenter:
             "——右侧可改类型/名字，改完点「保存元素」"
         )
 
+    def _capture_digit(self) -> None:
+        """把当前徽章裁下来存成 digit_N 模板（基地等级是美术字，OCR 认不出）。"""
+        if self.frame is None:
+            self.refresh(manual=True)
+            if self.frame is None:
+                return
+        element = self.selected
+        if element is None or element.type != "digit":
+            messagebox.showwarning(
+                "提示",
+                "先在左侧选一个「digit 数字(模板)」类型的元素（比如 base_level），再抓当前数字。",
+            )
+            return
+        number = _prompt_int(self.root, "抓当前数字", "现在基地是几本？（填数字）", 1)
+        if number is None or number < 1:
+            return
+        box = element.px(self.frame.width, self.frame.height)
+        x0, y0, x1, y1 = box
+        crop = self.frame.image[y0:y1, x0:x1]
+        if crop.size == 0:
+            messagebox.showwarning("提示", "这个框太小，裁不出模板")
+            return
+        path = self.digits.save_digit(crop, number)
+        value, score = self.digits.read(self.frame.image, box)
+        self.status.set(
+            f"已保存 {path.name}（{crop.shape[1]}×{crop.shape[0]}）"
+            f"　当前识别：{value}（{score:.3f}）"
+        )
+
     def _autosave(self) -> None:
         """每次增删改都落盘，避免"框了半天忘了 Ctrl+S"。"""
         if self._disk_changed():
@@ -1131,6 +1165,12 @@ class CalibrationCenter:
                 start, end = element.drag_points(self.frame.width, self.frame.height)
                 detail = f"{start} -> {end}（{element.dx:+d},{element.dy:+d}）"
                 good = bool(element.dx or element.dy)
+            elif element.type == "digit":
+                number, score = self.digits.read(
+                    image, element.px(self.frame.width, self.frame.height)
+                )
+                detail = f"读到 {number}（{score:.3f}，已存模板 {self.digits.numbers}）"
+                good = number is not None
             else:
                 detail = f"-> {element.to or '（未填目标页）'}"
                 good = bool(element.to)

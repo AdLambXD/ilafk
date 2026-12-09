@@ -165,15 +165,14 @@ to = "基地主界面"
 
 [[pages."基地建设".elements]]
 name = "base_level"
-type = "text"
+type = "digit"
 box = [
     0.015,
     0.82,
     0.075,
     0.93,
 ]
-expect = "\\d{1,2}"
-note = "左下徽章里的基地等级数字（美术字，OCR 可能读不出）"
+note = "左下徽章数字（模板匹配，模板在 assets/templates/digits）"
 optional = true
 
 [[pages."基地建设".elements]]

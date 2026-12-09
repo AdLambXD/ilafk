@@ -29,7 +29,7 @@ from .vision import TemplateCache, find_best
 
 log = logging.getLogger(__name__)
 
-ELEMENT_TYPES = ("anchor", "text", "image", "list", "button", "back", "drag")
+ELEMENT_TYPES = ("anchor", "text", "image", "list", "button", "back", "drag", "digit")
 
 # 页面认定的最低分（锚点模板分）
 PAGE_THRESHOLD = 0.85
