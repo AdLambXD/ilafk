@@ -15,6 +15,7 @@ from ilafk.modules.upgrade import (
     choose_card,
     decide,
     detail_action,
+    is_building_card,
     names_match,
     parse_queue_text,
     pick_button_box,
@@ -226,6 +227,23 @@ def test_must_build_never_falls_back_to_other_buildings():
 )
 def test_names_match(a, b, expected):
     assert names_match(a, b) is expected
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("舰队通讯中心", True),
+        ("通用港口4", True),
+        ("仓库扩展", True),
+        ("任务", False),
+        ("装备生效中", False),
+        ("参与寻宝加速基地升级", False),
+        ("一键升级", False),
+        ("", False),
+    ],
+)
+def test_is_building_card(name, expected):
+    assert is_building_card(name) is expected
 
 
 def test_roadmap_order_picks_the_right_buildings():

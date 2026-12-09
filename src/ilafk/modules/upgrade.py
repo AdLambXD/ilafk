@@ -66,6 +66,10 @@ R_DETAIL_PANEL = "detail_panel"    # 建筑详情左侧信息面板（标题/等
 
 DISTRICT_WORDS = ("中央区", "港区", "工业区")
 
+# 底部卡片区会混进按钮文字（真机踩过：把「参与寻宝加速基地升级」「装备生效中」
+# 当成建筑点了一下）。这些一律不当建筑卡片。
+IGNORE_CARD_WORDS = ("任务", "装备生效", "寻宝", "加速", "领取", "前往", "一键", "建造队列")
+
 PANEL_THRESHOLD = 0.80
 ONEKEY_THRESHOLD = 0.85
 ANCHOR_THRESHOLD = 0.85
@@ -222,6 +226,18 @@ def queue_watch_step(
     if queue is None:
         return "back_to_build" if unknown_reads >= max_unknown else "wait"
     return "wait" if queue[0] >= queue[1] else "back_to_build"
+
+
+def is_building_card(name: str) -> bool:
+    """底部卡片 OCR 的文字是不是建筑。
+
+    卡片区覆盖底部整条，会读到「任务」「装备生效中」「参与寻宝加速基地升级」
+    这些按钮文字；点它们不会进详情，还可能打开活动页，必须先过滤。
+    """
+    text = (name or "").strip()
+    if not text:
+        return False
+    return not any(word in text for word in IGNORE_CARD_WORDS)
 
 
 def normal_name(name: str) -> str:
@@ -748,8 +764,9 @@ class UpgradeModule(Module):
             return [
                 Card(name=row.name, cx=row.cx, cy=row.cy, cur=row.cur, total=row.total)
                 for row in rows
+                if is_building_card(row.name)
             ]
-        return self._scan_cards_legacy(frame)
+        return [card for card in self._scan_cards_legacy(frame) if is_building_card(card.name)]
 
     def _uimap_cards(self, frame):
         uimap = getattr(self.ctx, "uimap", None)
