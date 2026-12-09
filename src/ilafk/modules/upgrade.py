@@ -282,6 +282,10 @@ class UpgradeModule(Module):
         self._last_card: str | None = None
         self._enhance_count = 0
         self._level_count = 0
+        # 必升建筑允许用动员令「加速」（其它建筑一律不碰加速）
+        self.accel_must_build = bool(strategy.get("accel_must_build", True))
+        self.accel_max_per_hour = int(strategy.get("accel_max_per_hour", 12))
+        self._accel_clicks: list[float] = []
         # 点完升级后的建造要跑很久，这段时间先去干别的
         self.level_wait_s = float(strategy.get("level_wait_s", 600))
 
@@ -342,6 +346,10 @@ class UpgradeModule(Module):
         if self._panel_open:
             self._view = View.PANEL
             return Outcome(progress=self._handle_panel(frame))
+
+        # 误开的「动员令加速」弹窗：只关不确认（点「确认」会白耗动员令）
+        if self._accel_dialog_open(frame):
+            return self._close_accel_dialog(window)
 
         # 扩建面板一开，背景会被压暗，页面识别就不认识了 —— 所以扩建优先。
         # 拉起态/面板态都属于"扩建这边正在做一件事"，这一轮不再看别的。
@@ -698,13 +706,102 @@ class UpgradeModule(Module):
         x1, y1, x2, y2 = box
         return self._ratio(frame.image[y1:y2, x1:x2])
 
+    def _accel_dialog_open(self, frame) -> bool:
+        """误开的「动员令加速」弹窗（建筑升级中再点左边按钮就会弹）。"""
+        uimap = getattr(self.ctx, "uimap", None)
+        page = uimap.page("建筑详情") if uimap is not None else None
+        element = page.find("anchor_accel_dialog") if page else None
+        if element is None or frame is None:
+            return False
+        return uimap.match_element(frame.image, element) >= 0.90
+
+    def _close_accel_dialog(self, window) -> Outcome:
+        """只点右上角 X，绝不点「确认」。"""
+        uimap = getattr(self.ctx, "uimap", None)
+        page = uimap.page("建筑详情") if uimap is not None else None
+        element = page.find("btn_accel_close") if page else None
+        if element is None:
+            self.note_error("没标定「动员令加速」弹窗的关闭按钮（校准中心 → 建筑详情 → btn_accel_close）")
+            return Outcome(hold_s=30.0)
+        if self.dry_run:
+            self._set_state("出现了「动员令加速」弹窗（dry-run 不点关闭）")
+            return Outcome(hold_s=30.0)
+        width, height = window.size
+        x, y = element.center(width, height)
+        self.ctx.input.click(x, y)
+        self._settle()
+        after = self.ctx.capturer.grab(window)
+        if after is not None and self._accel_dialog_open(after):
+            self._set_state("「动员令加速」弹窗关不掉，这一轮不动")
+            return Outcome(hold_s=30.0)
+        self._set_state("关掉了误开的「动员令加速」弹窗（没有消耗动员令）")
+        return Outcome(progress=True, hold_s=3.0)
+
+    def _button_label(self, region_name: str, frame) -> str:
+        """OCR 一个按钮上的字，用来分清「升级/建造」和「加速」——它们都是橙色。
+
+        这里故意不用 OCR 缓存：同一块区域前后两次截到的多是同一个按钮，
+        但按钮上的字会变（升级 → 加速），缓存会把旧字喂回来。
+        """
+        import cv2
+
+        box = self.region_px(region_name, frame.width, frame.height)
+        if box is None:
+            return ""
+        x1, y1, x2, y2 = box
+        roi = frame.image[y1:y2, x1:x2]
+        if roi.size == 0:
+            return ""
+        big = cv2.resize(roi, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
+        items = self.ctx.ocr.read(big, min_score=0.3, use_cache=False)
+        return "".join(item.text.strip() for item in items)
+
+    @staticmethod
+    def _clean_label(label: str) -> str:
+        import re
+
+        return re.sub(r"[^\u4e00-\u9fff]", "", label or "")
+
+    @classmethod
+    def _is_upgrade_label(cls, label: str) -> bool:
+        """只有确认写着「升级 / 建造」才点。
+
+        宁可漏掉一次升级（下一秒还会再来），也不能把「加速」点下去——
+        那会开「动员令加速」弹窗。只有必升建筑才允许加速（见 _accel_round）。
+        """
+        clean = cls._clean_label(label)
+        if any(bad in clean for bad in ("加速", "强化", "在建造", "建造中", "已满")):
+            return False
+        # OCR 有时会在前面多认一个字（口升级），所以只看最后两个字
+        return clean[-2:] in ("升级", "建造")
+
+    @classmethod
+    def _is_accel_label(cls, label: str) -> bool:
+        return "加速" in cls._clean_label(label)
+
     def _detail_round(self, window, frame) -> Outcome:
-        """建筑详情里按优先级做事：能升级就先升级，否则把强化点满。"""
+        """建筑详情里按优先级做事：能升级就先升级，否则把强化点满。
+
+        橙色像素分不出「升级」和「加速」：建筑一开始升级，左边那颗按钮就变成
+        橙色的「加速」（点开会弹「动员令加速」，白耗动员令）。
+        所以真点之前先 OCR 按钮上的字，只认「升级 / 建造 / 强化」。
+        """
         level_ratio = self._orange(R_LEVEL, frame)
         enhance_ratio = self._orange(R_ENHANCE, frame)
         action = detail_action(level_ratio, enhance_ratio)
 
         if action == "level":
+            label = self._button_label(R_LEVEL, frame)
+            if self._is_accel_label(label):
+                # 建筑正在建造，左边按钮变成「加速」
+                return self._accel_round(window, frame)
+            if not self._is_upgrade_label(label):
+                self._skip_card(self._last_card or "", self.level_wait_s)
+                self._set_state(
+                    f"「{self._last_card or '?'}」左边按钮是「{label or '读不出'}」，不是升级，换下一个"
+                )
+                self._leave_detail(window)
+                return Outcome(hold_s=5.0)
             if self.dry_run:
                 self._set_state(
                     f"「{self._last_card or '?'}」可以升级（橙色 {level_ratio:.0%}），dry-run 不点"
@@ -725,6 +822,12 @@ class UpgradeModule(Module):
             return Outcome(progress=True)
 
         if action == "enhance":
+            label = self._button_label(R_ENHANCE, frame)
+            if "强化" not in label:
+                self._set_state(
+                    f"「{self._last_card or '?'}」底部按钮是「{label or '读不出'}」，不是强化，换下一个"
+                )
+                return self._give_up_card(window)
             if self.dry_run:
                 self._set_state(
                     f"「{self._last_card or '?'}」可以强化（橙色 {enhance_ratio:.0%}），dry-run 不点"
@@ -752,6 +855,73 @@ class UpgradeModule(Module):
             return self._give_up_card(window)
 
         return self._give_up_card(window)
+
+    # ---------------- 加速（只给必升建筑用） ----------------
+    def _must_build_names(self) -> list[str]:
+        if self.expander is None:
+            return []
+        return [name for name in self.expander.missing if name]
+
+    def _may_accel(self, name: str) -> bool:
+        """只有扩建面板「扩建条件」里列出的必升建筑，才允许烧动员令加速。"""
+        if not self.accel_must_build or not name:
+            return False
+        return any(need in name or name in need for need in self._must_build_names())
+
+    def _accel_rate_ok(self) -> bool:
+        cutoff = time.time() - 3600
+        self._accel_clicks = [t for t in self._accel_clicks if t > cutoff]
+        return len(self._accel_clicks) < self.accel_max_per_hour
+
+    def _accel_round(self, window, frame) -> Outcome:
+        """建筑在建造中（左边按钮是「加速」）：必升建筑才点，点了要确认。"""
+        name = self._last_card or "?"
+        if not self._may_accel(name):
+            self._skip_card(name, self.level_wait_s)
+            self._leave_detail(window)
+            self._set_state(f"「{name}」在建造中（不是必升建筑），不用加速，换下一个")
+            return Outcome(hold_s=5.0)
+        if not self._accel_rate_ok():
+            self._skip_card(name, self.level_wait_s)
+            self._leave_detail(window)
+            self._set_state(f"加速已达每小时 {self.accel_max_per_hour} 次上限，「{name}」先等")
+            return Outcome(hold_s=10.0)
+        if self.dry_run:
+            self._set_state(f"「{name}」是必升建筑，会点「加速」（dry-run 不点）")
+            return Outcome()
+        center = self.region_center(R_LEVEL, frame.width, frame.height)
+        if center is None:
+            self.note_error("未校准 btn_level")
+            return Outcome()
+        self.ctx.input.click(*center)
+        self._settle()
+        after = self.ctx.capturer.grab(window)
+        if after is None or not self._accel_dialog_open(after):
+            self._set_state("点了「加速」但没弹「动员令加速」窗口，先退避")
+            return Outcome(hold_s=10.0)
+        return self._confirm_accel(window)
+
+    def _confirm_accel(self, window) -> Outcome:
+        """弹窗里只点底部橙色「确认」（按默认最大可用动员令）。"""
+        uimap = getattr(self.ctx, "uimap", None)
+        page = uimap.page("建筑详情") if uimap is not None else None
+        element = page.find("btn_accel_confirm") if page else None
+        if element is None:
+            self.note_error("没标定「动员令加速」的确认按钮（btn_accel_confirm）")
+            return self._close_accel_dialog(window)
+        width, height = window.size
+        x, y = element.center(width, height)
+        self.ctx.input.click(x, y)
+        self._accel_clicks.append(time.time())
+        self._settle()
+        after = self.ctx.capturer.grab(window)
+        if after is not None and self._accel_dialog_open(after):
+            self._close_accel_dialog(window)
+            self._skip_card(self._last_card or "", self.level_wait_s)
+            self._set_state("加速确认后窗口没关（可能动员令不够），先跳过这个建筑")
+            return Outcome(hold_s=10.0)
+        self._set_state(f"已用动员令加速「{self._last_card or '?'}」")
+        return Outcome(progress=True, hold_s=5.0)
 
     def _give_up_card(self, window) -> Outcome:
         name = self._last_card or "?"

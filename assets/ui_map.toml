@@ -391,6 +391,43 @@ expect = "上限"
 note = "「等级达到上限」提示（满级时才有）"
 optional = true
 
+[[pages."建筑详情".elements]]
+name = "anchor_accel_dialog"
+type = "image"
+box = [
+    0.01,
+    0.318,
+    0.108,
+    0.358,
+]
+template = "anchor_accel_dialog"
+note = "「动员令加速」弹窗标题（误点加速时会出现，实测 1.000 / 其它 ≤0.36）"
+optional = true
+
+[[pages."建筑详情".elements]]
+name = "btn_accel_close"
+type = "button"
+box = [
+    0.968,
+    0.32,
+    0.992,
+    0.352,
+]
+note = "加速弹窗右上角 X（只关，绝不点「确认」）"
+optional = true
+
+[[pages."建筑详情".elements]]
+name = "btn_accel_confirm"
+type = "button"
+box = [
+    0.552,
+    0.609,
+    0.611,
+    0.658,
+]
+note = "「动员令加速」弹窗底部橙色确认（只给必升建筑用）"
+optional = true
+
 [[pages."一键升级面板".elements]]
 name = "anchor_base_first"
 type = "anchor"
