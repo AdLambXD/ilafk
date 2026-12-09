@@ -44,6 +44,9 @@ PAGE = "基地建设"
 MODAL_THRESHOLD = 0.90
 # 左侧「扩建效果」面板标题的模板分（实测：预览态 1.000，其它画面 ≤ 0.58）
 PREVIEW_THRESHOLD = 0.90
+# 扩建条件里「当前等级」不满足时是红字：这一小块红色像素就是最可靠的"没满足"信号
+# （实测：不满足 0.37%、满足 0，非面板画面 0）
+CONDITION_RED_MIN = 0.0008
 
 _COUNTDOWN_RE = re.compile(r"(\d{1,3}):(\d{2}):(\d{2})")
 _COST_RE = re.compile(r"([\d.]+)\s*万?\s*[/／]\s*([\d.]+)\s*万")
@@ -130,23 +133,31 @@ class ExpandSnapshot:
     state: ExpandState = ExpandState.UNKNOWN
     level: int | None = None
     conditions: list[Condition] = field(default_factory=list)
-    warn: bool = False              # 看到「扩建条件未全部满足」横条
+    warn: bool = False              # 看到「扩建条件未全部满足」横条（一闪而过，不可靠）
+    conditions_red: float = 0.0     # 条件里红字（当前等级不满足）的像素占比
     duration_s: int | None = None   # 扩建预计耗时
     cost_have: float | None = None
     cost_need: float | None = None
     modal_score: float = 0.0
 
     @property
+    def unmet_signal(self) -> bool:
+        """有没有"条件没满足"的硬证据：横条、红字、或某条明确不满足。"""
+        if self.warn or self.conditions_red >= CONDITION_RED_MIN:
+            return True
+        return any(not item.satisfied for item in self.conditions)
+
+    @property
     def missing(self) -> list[str]:
-        # 看到「条件未全部满足」横条时，清单里的建筑都该补（横条是权威信号，
-        # 条件数字的 OCR 偶尔会把 0/4 读成 10/4）。没横条时按数字判断。
-        if self.warn:
+        # 有"没满足"的硬证据时，清单里的建筑都该补：
+        # 等级数字的 OCR 会把等级条的竖杠读成 1（0/5 → 10/5），不能只信数字。
+        if self.warn or self.conditions_red >= CONDITION_RED_MIN:
             return [item.name for item in self.conditions]
         return [item.name for item in self.conditions if not item.satisfied]
 
     @property
     def conditions_ok(self) -> bool:
-        if self.warn or not self.conditions:
+        if self.unmet_signal or not self.conditions:
             return False
         return all(item.satisfied for item in self.conditions)
 
@@ -315,6 +326,25 @@ class Expander:
         texts, ok = self.uimap.read_text(frame, element, self.ctx.ocr, min_score=0.35)
         return ok, "".join(texts)
 
+    def _red_ratio(self, page: PageMap, frame, name: str) -> float:
+        """区域内红色像素占比。扩建条件里"当前等级不够"那几个数字是红的。"""
+        import cv2
+        import numpy as np
+
+        element = page.find(name)
+        if element is None or frame is None:
+            return 0.0
+        x0, y0, x1, y1 = element.px(frame.width, frame.height)
+        roi = frame.image[y0:y1, x0:x1]
+        if roi.size == 0:
+            return 0.0
+        hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+        mask = cv2.inRange(hsv, np.array((0, 140, 110), np.uint8), np.array((8, 255, 255), np.uint8))
+        mask |= cv2.inRange(
+            hsv, np.array((172, 140, 110), np.uint8), np.array((180, 255, 255), np.uint8)
+        )
+        return float(np.count_nonzero(mask)) / float(mask.size)
+
     def inspect(self, frame) -> ExpandSnapshot:
         """看画面：扩建面板打开 / 徽章已拉起 / 常态。"""
         page = self._page()
@@ -339,6 +369,7 @@ class Expander:
         if modal_open:
             snapshot.level = self.read_level(frame, remember=False)
             snapshot.conditions = self._read_conditions(page, frame)
+            snapshot.conditions_red = self._red_ratio(page, frame, "expand_conditions")
             warned, _text = self._text_ok(page, frame, "expand_cond_warn")
             snapshot.warn = warned
             _ok, duration = self._text_ok(page, frame, "expand_duration")
@@ -347,7 +378,7 @@ class Expander:
             parsed = parse_cost(cost)
             if parsed is not None:
                 snapshot.cost_have, snapshot.cost_need = parsed
-            if warned or snapshot.missing:
+            if snapshot.unmet_signal:
                 snapshot.state = ExpandState.MODAL_UNMET
             elif snapshot.conditions_ok:
                 snapshot.state = ExpandState.MODAL_READY
@@ -399,7 +430,7 @@ class Expander:
         )
 
     # ---------------- 动作 ----------------
-    def run(self, window, frame) -> ExpandResult:
+    def run(self, window, frame, snapshot: ExpandSnapshot | None = None) -> ExpandResult:
         """看画面 → 决定 → 最多做一个动作。"""
         if time.monotonic() < self._blocked_until:
             left = self._blocked_until - time.monotonic()
@@ -409,10 +440,11 @@ class Expander:
                 message=f"扩建刚失败，{left:.0f} 秒后再试",
             )
 
-        snapshot = self.inspect(frame)
+        snapshot = snapshot or self.inspect(frame)
         self.last_snapshot = snapshot
         action = decide(snapshot, armed=self.armed, allow=self.allow, max_level=self.max_level)
         result = self._execute(action, snapshot, window, frame)
+        self.last_snapshot = result.snapshot
         if result.message and result.message != self._last_label:
             log.info("[扩建] %s", result.message)
             self._last_label = result.message
@@ -464,20 +496,21 @@ class Expander:
                 return ExpandResult(
                     action, snapshot, message=f"dry-run：会关掉扩建面板（{snapshot.label}）", hold_s=60.0
                 )
-            if not self._click("expand_modal_close", window):
-                return self._fail(action, snapshot, "没找到扩建面板的关闭按钮")
+            if not self._close_modal(window):
+                # 面板关不掉时徽章还立着，底部也不是常态布局：短退避后重试
+                self._block(action, "扩建面板关不掉", seconds=60.0)
+                return ExpandResult(action, snapshot, message=self._last_label)
             self.armed = False
             after = self._grab(window)
             still = self.inspect(after) if after is not None else ExpandSnapshot()
-            if still.state in (ExpandState.MODAL_UNMET, ExpandState.MODAL_READY, ExpandState.MODAL_READING):
-                return self._blocked(action, still, "扩建面板关不掉")
             # 面板是从"拉起态"点开的，关掉后徽章还立着，要拖回去才算收拾干净
             if still.state is ExpandState.READY:
                 self._drag("expand_drag", up=False)
                 after = self._grab(window)
                 still = self.inspect(after) if after is not None else still
                 if still.state is ExpandState.READY:
-                    return self._blocked(action, still, "扩建面板关了，但徽章拖不回原位")
+                    self._block(action, "扩建面板关了，但徽章拖不回原位", seconds=120.0)
+                    return ExpandResult(action, still, message=self._last_label)
             if missing:
                 self._block(action, f"必升没到位（{'、'.join(missing)}），先去补建筑")
             else:
@@ -561,6 +594,30 @@ class Expander:
     def _grab(self, window):
         return self.ctx.capturer.grab(window)
 
+    def _modal_open(self, window) -> bool:
+        page = self._page()
+        element = page.find("expand_modal") if page else None
+        frame = self._grab(window) if window is not None else None
+        if element is None or frame is None or self.uimap is None:
+            return False
+        return self.uimap.match_element(frame.image, element) >= MODAL_THRESHOLD
+
+    def _close_modal(self, window, attempts: int = 3) -> bool:
+        """点 X 关面板。面板有开启动画，点早了会被吞掉，所以重试几次。"""
+        page = self._page()
+        element = page.find("expand_modal_close") if page else None
+        if element is None or window is None:
+            return False
+        width, height = window.size
+        x, y = element.center(width, height)
+        for attempt in range(max(1, attempts)):
+            self.ctx.input.click(x, y)
+            time.sleep(1.5 if attempt else self.settle_s)
+            if not self._modal_open(window):
+                return True
+            log.debug("第 %d 次点 X 没关掉扩建面板，再试", attempt + 1)
+        return False
+
     def _remember(self, level: int | None, duration_s: int | None) -> None:
         store = getattr(self.ctx, "state", None)
         if store is None:
@@ -577,9 +634,10 @@ class Expander:
         except Exception as exc:  # pragma: no cover - 磁盘问题才走到
             log.debug("记扩建状态失败: %s", exc)
 
-    def _block(self, action: ExpandAction, message: str) -> None:
-        self._blocked_until = time.monotonic() + self.retry_s
-        self._last_label = f"{message}；{self.retry_s:.0f} 秒内不再试扩建"
+    def _block(self, action: ExpandAction, message: str, seconds: float | None = None) -> None:
+        delay = self.retry_s if seconds is None else float(seconds)
+        self._blocked_until = time.monotonic() + delay
+        self._last_label = f"{message}；{delay:.0f} 秒内不再试扩建"
 
     def _blocked(self, action: ExpandAction, snapshot: ExpandSnapshot, message: str) -> ExpandResult:
         self._block(action, message)

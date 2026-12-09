@@ -42,7 +42,7 @@ from ..core.paths import REPORT_DIR
 from ..core.schedule import Ticker
 from ..core.vision import find_best, save_png
 from .base import Module
-from .expand import ExpandAction, Expander
+from .expand import ExpandAction, Expander, ExpandState
 
 ORANGE_LO = (10, 120, 150)
 ORANGE_HI = (30, 255, 255)
@@ -295,7 +295,7 @@ class UpgradeModule(Module):
                 allow=True,
                 max_level=int(expand_cfg.get("max_level", 8) or 0),
                 settle_s=self.action_settle_s,
-                confirm_wait_s=float(expand_cfg.get("confirm_wait_s", 3.0)),
+                submit_wait_s=float(expand_cfg.get("submit_wait_s", 2.5)),
                 retry_s=float(expand_cfg.get("retry_s", 900.0)),
             )
 
@@ -342,6 +342,19 @@ class UpgradeModule(Module):
             self._view = View.PANEL
             return Outcome(progress=self._handle_panel(frame))
 
+        # 扩建面板一开，背景会被压暗，页面识别就不认识了 —— 所以扩建优先。
+        # 拉起态/面板态都属于"扩建这边正在做一件事"，这一轮不再看别的。
+        expand_snapshot = None
+        if self.expander is not None:
+            expand_snapshot = self.expander.inspect(frame)
+            if expand_snapshot.state in (
+                ExpandState.MODAL_UNMET,
+                ExpandState.MODAL_READY,
+                ExpandState.MODAL_READING,
+                ExpandState.READY,
+            ):
+                return self._expand_round(window, frame, expand_snapshot)
+
         self._view, kind = self._detect_view(frame)
         if self._view is View.OTHER:
             if kind is PageKind.GALAXY_LIST:
@@ -362,7 +375,7 @@ class UpgradeModule(Module):
             and kind is PageKind.BASE_BUILD
             and self._view is View.LIST_NO_ONEKEY
         ):
-            outcome = self._expand_round(window, frame)
+            outcome = self._expand_round(window, frame, expand_snapshot)
             if outcome is not None:
                 return outcome
 
@@ -453,11 +466,11 @@ class UpgradeModule(Module):
         self._set_state(f"在「{self._view.value}」，这一轮不动")
         return Outcome()
 
-    def _expand_round(self, window, frame) -> Outcome | None:
+    def _expand_round(self, window, frame, snapshot=None) -> Outcome | None:
         """扩建优先：返回 None 表示扩建这边没事，这一轮照常去升建筑。"""
         if self.expander is None:
             return None
-        result = self.expander.run(window, frame)
+        result = self.expander.run(window, frame, snapshot)
         self._expand_state = result.message
         if result.action is ExpandAction.WAIT:
             # 扩建计时中 / 已到上限：让给"升建筑"

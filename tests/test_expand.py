@@ -82,6 +82,25 @@ def test_snapshot_missing_and_conditions_ok():
     assert not ExpandSnapshot().conditions_ok
 
 
+def test_red_level_text_is_a_gap_signal():
+    # 条件里"当前等级不够"是红字：红字比 OCR 数字可靠（0/5 常被读成 10/5）
+    snapshot = ExpandSnapshot(
+        state=ExpandState.MODAL_UNMET,
+        conditions_red=0.0037,
+        conditions=[cond("通用港口3", 0, 4), cond("主力舰生产线", 10, 5)],
+    )
+    assert snapshot.unmet_signal
+    assert snapshot.missing == ["通用港口3", "主力舰生产线"]
+    assert not snapshot.conditions_ok
+
+
+def test_all_satisfied_without_red_is_ready():
+    snapshot = ExpandSnapshot(conditions=[cond("通用港口3", 4, 4)])
+    snapshot.conditions_red = 0.0
+    assert not snapshot.unmet_signal
+    assert snapshot.conditions_ok
+
+
 def test_warn_banner_means_every_listed_building_is_a_gap():
     # 「条件未全部满足」横条是权威信号：清单里的都要补。
     # 条件数字的 OCR 会把等级条的竖杠读成 1（0/5 → 10/5），所以不靠数字判断。
