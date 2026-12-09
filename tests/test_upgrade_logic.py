@@ -17,6 +17,7 @@ from ilafk.modules.upgrade import (
     detail_action,
     parse_queue_text,
     queue_is_full,
+    queue_watch_step,
 )
 
 
@@ -45,6 +46,17 @@ def test_queue_is_full_is_tri_state():
     assert queue_is_full((1, 2)) is False
     # 读不到 ≠ 空位，必须是 None
     assert queue_is_full(None) is None
+
+
+def test_queue_watch_polls_then_goes_back():
+    """队列满 → 主界面每 5 秒看一次；有一个空位就回建设页。"""
+    assert queue_watch_step((2, 2)) == "wait"
+    assert queue_watch_step((1, 2)) == "back_to_build"
+    assert queue_watch_step((0, 2)) == "back_to_build"
+    # 读不出队列：先等几轮，连续读不出就回建设页直接看卡片，别在主界面干等
+    assert queue_watch_step(None, 0) == "wait"
+    assert queue_watch_step(None, 2) == "wait"
+    assert queue_watch_step(None, 3) == "back_to_build"
 
 
 @pytest.mark.parametrize(
