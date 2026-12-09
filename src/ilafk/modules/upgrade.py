@@ -301,6 +301,8 @@ class UpgradeModule(Module):
         self.enhance_wait_s = float(strategy.get("enhance_wait_s", 300))
         # 队列有空位但资源不够时的等待（金属/晶体慢慢涨，比 300 秒跟得紧一点）
         self.resource_wait_s = float(strategy.get("resource_wait_s", 60))
+        # 「没有可点的按钮」（资源不够/在建造）隔这么久再回来看这个建筑
+        self.resource_retry_s = float(strategy.get("resource_retry_s", 90))
         self.skip_ttl_s = float(strategy.get("skip_ttl_s", 3600))
         self._skip: dict[str, float] = {}
         self._idle_streak = 0
@@ -993,7 +995,8 @@ class UpgradeModule(Module):
 
     def _give_up_card(self, window) -> Outcome:
         name = self._last_card or "?"
-        self._skip_card(name, self.level_wait_s)
+        # 「没有可点的按钮」多半是资源不够 / 队列刚被占：短退避，金属一到就回来
+        self._skip_card(name, self.resource_retry_s)
         self._idle_streak += 1
         self._leave_detail(window)
         if self._idle_streak >= max(1, self.enhance_idle_buildings):
@@ -1004,7 +1007,7 @@ class UpgradeModule(Module):
             )
             return Outcome(hold_s=self.enhance_wait_s, deliberate_wait=True)
         self._set_state(f"「{name}」现在没有可点的按钮（升级计时中/满级/没资源），换下一个")
-        return Outcome(hold_s=8.0)
+        return Outcome(hold_s=5.0)
 
     # ---------------- 队列满：回主界面盯队列 ----------------
     def _watch_queue(self, window, frame, reason: str) -> Outcome:

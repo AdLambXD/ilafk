@@ -319,7 +319,7 @@ class Expander:
         if element is None or self.uimap is None:
             return []
         rows: list[CardRow] = self.uimap.read_cards(
-            frame, element, self.ctx.ocr, scale=1.6, row_tol=45
+            frame, element, self.ctx.ocr, scale=2.0, row_tol=45
         )
         return [Condition(row.name, row.cur, row.total) for row in rows]
 

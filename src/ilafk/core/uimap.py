@@ -148,6 +148,33 @@ class CardRow:
         return f"{self.name} {self.cur}/{self.total}"
 
 
+def parse_card_level(text: str) -> tuple[int, int] | None:
+    """从「3/4」「10/5」「113/4」这种 OCR 文字里抠出 (当前, 满级)。
+
+    等级条那几个竖杠会被 OCR 读成 1（0/5 → 10/5，3/4 → 113/4），
+    所以「当前」比「满级」大时，从右往左截一段能塞进满级的数字。
+    """
+    match = re.search(r"(\d{1,3})\s*[/／]\s*(\d{1,3})", text or "")
+    if not match:
+        return None
+    digits, total = match.group(1), int(match.group(2))
+    if total <= 0 or total > 30:
+        return None
+    if int(digits) <= total:
+        return int(digits), total
+    # 当前比满级大 → 前面的 1 是等级条竖杠，从右往左截到能塞进满级
+    for length in range(len(digits) - 1, 0, -1):
+        candidate = int(digits[-length:])
+        if candidate <= total:
+            return candidate, total
+    return None
+
+
+def clean_card_name(text: str) -> str:
+    """OCR 常在名字前后粘上边框（「主力舰生产线l」）：只留汉字和数字。"""
+    return re.sub(r"^[^\u4e00-\u9fff\d]+|[^\u4e00-\u9fff\d]+$", "", text or "")
+
+
 class UiMap:
     """ui_map.toml 的读写 + 页面识别。"""
 
@@ -363,10 +390,11 @@ class UiMap:
             text = item.text.strip()
             cx = int(item.cx / scale) + x0
             cy = int(item.cy / scale) + y0
-            match = re.fullmatch(r"(\d{1,2})\s*[/／]\s*(\d{1,2})", text)
-            if match:
-                levels.append((cx, cy, int(match.group(1)), int(match.group(2))))
+            level = parse_card_level(text)
+            if level is not None:
+                levels.append((cx, cy, level[0], level[1]))
                 continue
+            text = clean_card_name(text)
             if not 2 <= len(text) <= 12:
                 continue
             if text in ("中央区", "港区", "工业区"):
