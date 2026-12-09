@@ -39,6 +39,7 @@ from enum import StrEnum
 
 from ..core.pages import PageKind
 from ..core.paths import REPORT_DIR
+from ..core.safety import ActionBlocked
 from ..core.schedule import Ticker
 from ..core.vision import find_best, save_png
 from .base import Module
@@ -673,7 +674,13 @@ class UpgradeModule(Module):
         if self.dry_run:
             self._set_state(f"建筑列表，会点「{card.label}」（dry-run 不点）")
             return Outcome()
-        self.ctx.input.click(card.cx, card.cy)
+        try:
+            self.ctx.input.click(card.cx, card.cy)
+        except ActionBlocked as exc:
+            # 卡片坐标撞上禁点区（比如 OCR 偏了一点点）：跳过这张，别让整轮异常
+            self._skip_card(card.name, 300)
+            self._set_state(f"「{card.label}」坐标落在禁点区（{exc}），跳过")
+            return Outcome(hold_s=5.0)
         self._settle()
         after = self.ctx.capturer.grab(window)
         if after is not None and self._detect_view(after)[0] is View.DETAIL:
