@@ -1,0 +1,55 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup uv (Python 3.12)
+        uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Build exe (PyInstaller onedir)
+        run: uv run --with pyinstaller pyinstaller packaging/ilafk.spec --noconfirm
+
+      - name: Assemble portable folder
+        shell: pwsh
+        run: |
+          $out = "dist/ilafk"
+          Copy-Item -Recurse -Force assets $out/assets
+          Copy-Item -Recurse -Force config $out/config
+          Copy-Item -Force packaging/start.bat $out/start.bat
+          Copy-Item -Force packaging/calibrate.bat $out/calibrate.bat
+          Copy-Item -Force README.md $out/README.md
+
+      - name: Zip portable build
+        shell: pwsh
+        run: Compress-Archive -Path dist/ilafk -DestinationPath ilafk-windows-x64.zip -Force
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ilafk-windows-x64
+          path: ilafk-windows-x64.zip
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ilafk-windows-x64.zip
+          generate_release_notes: true

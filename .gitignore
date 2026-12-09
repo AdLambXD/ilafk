@@ -10,3 +10,5 @@ build/
 *.egg-info/
 .run_lock
 state.json
+
+*.zip

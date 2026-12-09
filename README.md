@@ -107,6 +107,29 @@
 uv sync
 ```
 
+## 下载（Windows 整合包）
+
+到 [Releases](../../releases) 下载 `ilafk-windows-x64.zip`，解压到**可写目录**（别放 `Program Files`），双击：
+
+| 文件 | 作用 |
+| --- | --- |
+| `start.bat` | 挂机主程序（F6 升本 / F8 暂停 / F9 急停 / F10 HUD / Ctrl+Alt+Q 退出） |
+| `calibrate.bat` | 校准中心（F5 抓图 / F2 切换框选方式 / Ctrl+S 保存） |
+
+整合包里已经带好 `assets/`（界面地图、模板）和 `config/`，标定结果会直接写进这两个目录；换新版本时把它们一起保留就行。
+
+## 自动打包
+
+- 推送到 `main` 或手动触发 `build` 工作流：Actions → build → 下载 `ilafk-windows-x64` 产物
+- 打 tag（如 `git tag v0.1.0 && git push origin v0.1.0`）会自动创建 GitHub Release 并附上 zip
+- 本地打包：
+
+```bash
+uv sync
+uv run --with pyinstaller pyinstaller packaging/ilafk.spec --noconfirm
+# 再把 assets/、config/、packaging/start.bat、packaging/calibrate.bat 复制到 dist/ilafk/
+```
+
 ## 日常使用
 
 两个双击入口：
