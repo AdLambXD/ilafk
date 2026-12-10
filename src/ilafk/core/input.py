@@ -13,7 +13,7 @@ from typing import Protocol
 
 from . import win32
 from .humanize import Humanizer, HumanProfile
-from .safety import ActionBlocked
+from .safety import ActionBlocked, RealInputWatcher
 from .window import GameWindow
 
 log = logging.getLogger(__name__)
@@ -105,6 +105,10 @@ class InputController:
       - 默认拒绝按 Esc（游戏里 Esc 会弹退出确认）
     """
 
+    # 每个公开动作进入时开豁免、每次底层注入前续、结束时再续一个尾巴。
+    # 长动作靠逐帧续命，不再被固定的 SELF_INJECT_GRACE_S 卡住。
+    INJECT_TAIL_S = RealInputWatcher.SELF_INJECT_TAIL_S
+
     def __init__(
         self,
         backend: InputBackend | None = None,
@@ -115,7 +119,7 @@ class InputController:
         self.backend = backend or SendInputBackend()
         self.humanizer = humanizer or Humanizer(HumanProfile())
         self.guard = guard
-        self.on_inject: Callable[[], None] | None = None
+        self.on_inject: Callable[..., None] | None = None
         self.allow_escape = allow_escape
         self.window: GameWindow | None = None
         # (名称, 归一化矩形 x1,y1,x2,y2)
@@ -132,10 +136,61 @@ class InputController:
         if self.guard is not None:
             self.guard()
 
-    def _notify_inject(self) -> None:
-        """告诉输入监视器"接下来这段输入是我干的"，别当成真人操作。"""
-        if self.on_inject is not None:
-            self.on_inject()
+    def _notify_inject(
+        self,
+        grace_s: float | None = None,
+        pos: tuple[int, int] | None = None,
+        keys: tuple[int, ...] | None = None,
+        buttons: tuple[str, ...] | None = None,
+    ) -> None:
+        """告诉输入监视器"这段输入是我干的"。
+
+        grace_s: 豁免时长，None 用动作尾长（逐帧续命即覆盖整个动作）
+        pos:     这次注入命令光标去的地方（屏幕坐标），供监视器区分谁在动光标
+        keys:    这次注入按下的虚拟键，它们的按下边沿不算真人
+        buttons: 这次注入按下的鼠标键名，它们的按下边沿不算真人
+        """
+        if self.on_inject is None:
+            return
+        self.on_inject(
+            grace_s=self.INJECT_TAIL_S if grace_s is None else grace_s,
+            pos=pos,
+            keys=keys,
+            buttons=buttons,
+        )
+
+    def _begin_action(self) -> None:
+        """动作开始：开一块豁免，免得自己的轨迹被判成真人。"""
+        self._notify_inject()
+
+    def _end_action(self) -> None:
+        """动作结束（含异常路径）：续一个尾巴，盖住游戏对我们输入的反应。"""
+        self._notify_inject(grace_s=self.INJECT_TAIL_S)
+
+    def _move_abs(self, x: int, y: int) -> None:
+        # 先记账再注入：监视器下一帧看到的光标位置就是这里
+        self._notify_inject(pos=(x, y))
+        self.backend.move_abs(x, y)
+
+    def _mouse_down(self, button: str) -> None:
+        self._notify_inject(buttons=(button,))
+        self.backend.mouse_down(button)
+
+    def _mouse_up(self, button: str) -> None:
+        self._notify_inject(buttons=(button,))
+        self.backend.mouse_up(button)
+
+    def _key_down(self, vk: int) -> None:
+        self._notify_inject(keys=(vk,))
+        self.backend.key_down(vk)
+
+    def _key_up(self, vk: int) -> None:
+        self._notify_inject(keys=(vk,))
+        self.backend.key_up(vk)
+
+    def _wheel(self, delta: int) -> None:
+        self._notify_inject()
+        self.backend.wheel(delta)
 
     def _assert_allowed(self, x: int, y: int) -> None:
         if not self.blocked or self.window is None:
@@ -162,89 +217,113 @@ class InputController:
     def move_to(self, x: int, y: int, humanize: bool = True) -> None:
         self._check()
         self._assert_allowed(x, y)
-        self._notify_inject()
-        sx, sy = self._to_screen(x, y)
-        if not humanize:
-            self.backend.move_abs(sx, sy)
-            return
-        start = win32.cursor_pos()
-        plan = self.humanizer.plan_move(start, (sx, sy))
-        for i, (px, py, dt) in enumerate(plan.points):
-            if i % 8 == 0:
-                self._check()
-            self.backend.move_abs(int(round(px)), int(round(py)))
-            self._sleep(dt)
-        # 落点校正：偏差超过 2px 就补一下
-        cx, cy = win32.cursor_pos()
-        if abs(cx - sx) > 2 or abs(cy - sy) > 2:
-            self.backend.move_abs(sx, sy)
+        self._begin_action()
+        try:
+            sx, sy = self._to_screen(x, y)
+            if not humanize:
+                self._move_abs(sx, sy)
+                return
+            start = win32.cursor_pos()
+            plan = self.humanizer.plan_move(start, (sx, sy))
+            for i, (px, py, dt) in enumerate(plan.points):
+                if i % 8 == 0:
+                    self._check()
+                self._move_abs(int(round(px)), int(round(py)))
+                self._sleep(dt)
+            # 落点校正：偏差超过 2px 就补一下
+            cx, cy = win32.cursor_pos()
+            if abs(cx - sx) > 2 or abs(cy - sy) > 2:
+                self._move_abs(sx, sy)
+        finally:
+            self._end_action()
 
     def click(self, x: int, y: int, button: str = "left", clicks: int = 1) -> None:
         self._check()
-        self._notify_inject()
-        self.move_to(x, y)
-        self._sleep(self.humanizer.rng.uniform(0.06, 0.18))
-        for _ in range(max(1, clicks)):
-            self._check()
-            hold = self.humanizer.click_hold()
-            self.backend.mouse_down(button)
-            self._sleep(hold)
-            self.backend.mouse_up(button)
-            if clicks > 1:
-                self._sleep(self.humanizer.rng.uniform(0.08, 0.18))
+        self._begin_action()
+        try:
+            self.move_to(x, y)
+            self._sleep(self.humanizer.rng.uniform(0.06, 0.18))
+            for _ in range(max(1, clicks)):
+                self._check()
+                hold = self.humanizer.click_hold()
+                self._mouse_down(button)
+                self._sleep(hold)
+                self._mouse_up(button)
+                if clicks > 1:
+                    self._sleep(self.humanizer.rng.uniform(0.08, 0.18))
+        finally:
+            self._end_action()
 
     def drag(self, x1: int, y1: int, x2: int, y2: int, button: str = "left", steps: int = 18) -> None:
         self._check()
         self._assert_allowed(x1, y1)
         self._assert_allowed(x2, y2)
-        self.move_to(x1, y1)
-        self._sleep(self.humanizer.rng.uniform(0.08, 0.16))
-        self.backend.mouse_down(button)
-        self._sleep(self.humanizer.rng.uniform(0.03, 0.06))
+        self._begin_action()
         try:
-            sx, sy = self._to_screen(x1, y1)
-            ex, ey = self._to_screen(x2, y2)
-            for i in range(1, steps + 1):
-                self._check()
-                t = i / steps
-                # 拖拽也带缓入缓出
-                u = 10 * t**3 - 15 * t**4 + 6 * t**5
-                self.backend.move_abs(int(round(sx + (ex - sx) * u)), int(round(sy + (ey - sy) * u)))
-                self._sleep(self.humanizer.rng.uniform(0.008, 0.02))
+            self.move_to(x1, y1)
+            self._sleep(self.humanizer.rng.uniform(0.08, 0.16))
+            self._mouse_down(button)
+            self._sleep(self.humanizer.rng.uniform(0.03, 0.06))
+            try:
+                sx, sy = self._to_screen(x1, y1)
+                ex, ey = self._to_screen(x2, y2)
+                for i in range(1, steps + 1):
+                    self._check()
+                    t = i / steps
+                    # 拖拽也带缓入缓出
+                    u = 10 * t**3 - 15 * t**4 + 6 * t**5
+                    self._move_abs(int(round(sx + (ex - sx) * u)), int(round(sy + (ey - sy) * u)))
+                    self._sleep(self.humanizer.rng.uniform(0.008, 0.02))
+            finally:
+                self._sleep(self.humanizer.rng.uniform(0.04, 0.08))
+                self._mouse_up(button)
         finally:
-            self._sleep(self.humanizer.rng.uniform(0.04, 0.08))
-            self.backend.mouse_up(button)
+            self._end_action()
 
     def press(self, key: str | int, hold: float | None = None) -> None:
         self._check()
-        self._notify_inject()
-        vk = vk_of(key) if isinstance(key, str) else int(key)
-        if vk == 0x1B and not self.allow_escape:
-            raise ActionBlocked("禁止按 Esc：游戏里会弹出退出确认")
-        hold = hold if hold is not None else self.humanizer.click_hold()
-        self.backend.key_down(vk)
-        self._sleep(hold)
-        self.backend.key_up(vk)
+        self._begin_action()
+        try:
+            vk = vk_of(key) if isinstance(key, str) else int(key)
+            if vk == 0x1B and not self.allow_escape:
+                raise ActionBlocked("禁止按 Esc：游戏里会弹出退出确认")
+            hold = hold if hold is not None else self.humanizer.click_hold()
+            self._key_down(vk)
+            self._sleep(hold)
+            self._key_up(vk)
+        finally:
+            self._end_action()
 
     def hotkey(self, *keys: str) -> None:
-        self._notify_inject()
-        vks = [vk_of(k) if isinstance(k, str) else int(k) for k in keys]
-        for vk in vks:
-            self.backend.key_down(vk)
-            self._sleep(self.humanizer.rng.uniform(0.02, 0.05))
-        for vk in reversed(vks):
-            self.backend.key_up(vk)
-            self._sleep(self.humanizer.rng.uniform(0.02, 0.05))
+        self._begin_action()
+        try:
+            vks = [vk_of(k) if isinstance(k, str) else int(k) for k in keys]
+            for vk in vks:
+                self._key_down(vk)
+                self._sleep(self.humanizer.rng.uniform(0.02, 0.05))
+            for vk in reversed(vks):
+                self._key_up(vk)
+                self._sleep(self.humanizer.rng.uniform(0.02, 0.05))
+        finally:
+            self._end_action()
 
     def wheel(self, delta: int) -> None:
         self._check()
-        self._notify_inject()
-        self.backend.wheel(delta)
+        self._begin_action()
+        try:
+            self._wheel(delta)
+        finally:
+            self._end_action()
 
     def idle_micro_move(self) -> None:
         """空闲时让鼠标像手搭在桌上一样轻微动一下。"""
         if self.humanizer.rng.random() > 0.5:
             return
-        x, y = win32.cursor_pos()
-        dx, dy = self.humanizer.micro_offset()
-        self.backend.move_abs(int(x + dx), int(y + dy))
+        self._begin_action()
+        try:
+            x, y = win32.cursor_pos()
+            dx, dy = self.humanizer.micro_offset()
+            self._move_abs(int(x + dx), int(y + dy))
+        finally:
+            self._end_action()
+

@@ -6,6 +6,7 @@ import ctypes
 import logging
 import threading
 import time
+from collections import deque
 from typing import ClassVar
 
 from . import win32
@@ -28,10 +29,25 @@ class RealInputWatcher:
 
     自己注入的输入同样会刷新系统空闲时间，所以每次注入前后都记一笔
     note_inject()，在窗口期内把这些事件判定成"自己干的"。
+
+    光有时间窗口不够：长动作会超出窗口，游戏自己也会挪光标（我们发完
+    MOVE_ABSOLUTE 之后常会回中/吸附），光看"光标变了"必然误判。所以再加一层
+    "我刚命令过的坐标"（note_inject(pos=...) 记录）：光标落在这些点 ±4px 内
+    就是自己造成的；离开命令坐标、且连续两帧单帧位移 >4px 才算真人拖鼠标。
     """
 
+    # 单次注入的默认豁免时长（动作作用域由 InputController 逐帧续）
     SELF_INJECT_GRACE_S = 2.0
+    # 动作结束时续的尾巴
+    SELF_INJECT_TAIL_S = 0.35
     POLL_S = 0.008
+    # 最近记住几个"我命令光标去过的点"
+    COMMAND_POS_KEEP = 8
+    # 落在命令坐标 ±这么多像素内，算自己造成的
+    COMMAND_POS_TOLERANCE_PX = 4
+    # 自己注入的鼠标按下边沿只认这么短的一段（游戏可能在点击前把光标挪走，
+    # 光看坐标不可靠；但这段窗口必须短，不能把真人的点击一起盖掉）
+    BUTTON_EDGE_GRACE_S = 0.08
 
     # 值得逐帧看边沿的键（用于录制 + 判断真人在敲键盘）
     KEY_VKS: ClassVar[list[int]] = [
@@ -55,6 +71,14 @@ class RealInputWatcher:
         self._prev_keys: dict[int, bool] = {}
         self._prev_buttons: dict[int, bool] = {}
         self._last_pos: tuple[int, int] | None = None
+        # 刚命令过的光标落点（最近的 COMMAND_POS_KEEP 个）
+        self._command_positions: deque[tuple[int, int]] = deque(maxlen=self.COMMAND_POS_KEEP)
+        # 刚注入按下的键 → 豁免截止时间（它们的按下边沿不是真人）
+        self._command_keys: dict[int, float] = {}
+        # 刚注入按下的鼠标键名 → 截止时间
+        self._command_buttons: dict[str, float] = {}
+        # 上一帧是否已经是"离开命令坐标 + 明显位移"
+        self._prev_excursion = False
 
     # ---------------- 生命周期 ----------------
     def start(self) -> None:
@@ -84,11 +108,35 @@ class RealInputWatcher:
             except Exception:  # pragma: no cover
                 pass
 
-    def note_inject(self, grace_s: float | None = None) -> None:
-        """标记"我马上/刚刚注入了输入"，这段时间内的事件不算真人操作。"""
+    def note_inject(
+        self,
+        grace_s: float | None = None,
+        pos: tuple[int, int] | None = None,
+        keys: tuple[int, ...] | list[int] | None = None,
+        buttons: tuple[str, ...] | list[str] | None = None,
+    ) -> None:
+        """标记"我马上/刚刚注入了输入"，这段时间内的事件不算真人操作。
+
+        grace_s: 这次豁免多久，None 用 SELF_INJECT_GRACE_S（单次注入的默认豁免）。
+        pos:     这次注入把光标放到的屏幕坐标，记下来供 _poll 区分是谁动的光标。
+        keys:    这次注入按下的虚拟键，它们的按下边沿同样不算真人。
+        buttons: 这次注入按下的鼠标键名（left/right/middle）。
+        """
         grace = self.SELF_INJECT_GRACE_S if grace_s is None else grace_s
+        now = time.monotonic()
         with self._lock:
-            self._injected_until = max(self._injected_until, time.monotonic() + grace)
+            self._injected_until = max(self._injected_until, now + grace)
+            if pos is not None:
+                self._command_positions.append((int(pos[0]), int(pos[1])))
+            if keys:
+                for vk in keys:
+                    key = int(vk)
+                    self._command_keys[key] = max(self._command_keys.get(key, 0.0), now + grace)
+            if buttons:
+                edge_until = now + self.BUTTON_EDGE_GRACE_S
+                for name in buttons:
+                    key = str(name)
+                    self._command_buttons[key] = max(self._command_buttons.get(key, 0.0), edge_until)
 
     # ---------------- 轮询线程 ----------------
     def _run(self) -> None:
@@ -109,26 +157,50 @@ class RealInputWatcher:
 
     def _poll(self) -> None:
         now = time.monotonic()
-        injected = now < self._injected_until
+        with self._lock:
+            injected = now < self._injected_until
+            command_positions = tuple(self._command_positions)
+            command_keys = self._live(self._command_keys, now)
+            command_buttons = self._live(self._command_buttons, now)
 
-        # 1) 鼠标移动
+        # 1) 鼠标移动：只认"不在命令坐标上、而且连续两帧都在明显位移"的情况。
+        #    我们自己的拟人轨迹 / 游戏回中光标→坐标对得上；游戏只是把光标挪回去
+        #    的那一两帧→坐标对不上但通常发生在注入窗口尾巴里，也会被 injected 挡掉。
         pos = win32.cursor_pos()
-        moved = self._last_pos is not None and pos != self._last_pos
+        prev = self._last_pos
         self._last_pos = pos
-        if moved and not injected:
-            self.note_real("mouse-move", f"{pos[0]},{pos[1]}")
+        moved = prev is not None and pos != prev
+        ours = self._near_command(pos, command_positions)
+        if moved and not injected and not ours:
+            dx = abs(pos[0] - prev[0])
+            dy = abs(pos[1] - prev[1])
+            if max(dx, dy) > self.COMMAND_POS_TOLERANCE_PX:
+                if self._prev_excursion:
+                    # 连续两帧都在离开命令坐标后大幅移动 → 真人在拖鼠标
+                    self.note_real("mouse-move", f"{pos[0]},{pos[1]}")
+                self._prev_excursion = True
+            else:
+                self._prev_excursion = False
+        else:
+            self._prev_excursion = False
 
-        # 2) 鼠标键
+        # 2) 鼠标键：真人在别处按下鼠标要立刻让行；我们自己刚注入的按下边沿、
+        #    以及落在命令坐标上的按下都算自己干的。真人按键不受豁免窗口限制。
         for vk, name in self.MOUSE_VKS:
             down = win32.key_pressed(vk)
-            if down and not injected and not self._prev_buttons.get(vk):
+            if (
+                down
+                and not self._prev_buttons.get(vk)
+                and not ours
+                and name not in command_buttons
+            ):
                 self.note_real(f"mouse-{name}-down", f"{pos[0]},{pos[1]}")
             self._prev_buttons[vk] = down
 
-        # 3) 键盘：只看按下边沿
+        # 3) 键盘：只认真人按键的按下边沿（自己注入的键单独记账，不受时间窗口限制）
         for vk in self.KEY_VKS:
             down = win32.key_pressed(vk)
-            if down and not injected and not self._prev_keys.get(vk):
+            if down and not self._prev_keys.get(vk) and vk not in command_keys:
                 self.note_real("key-down", str(vk))
             self._prev_keys[vk] = down
 
@@ -137,6 +209,19 @@ class RealInputWatcher:
             idle = win32.idle_ms()
             if 0 <= idle < self.POLL_S * 1000 * 1.5:
                 self.note_real("activity", "")
+
+    @staticmethod
+    def _live(store: dict, now: float) -> frozenset:
+        """取出还没过期的键，顺便把过期的删掉（调用方需持有 _lock）。"""
+        for key in [k for k, until in store.items() if until <= now]:
+            del store[key]
+        return frozenset(store)
+
+    @classmethod
+    def _near_command(cls, pos: tuple[int, int], command_positions: tuple[tuple[int, int], ...]) -> bool:
+        """这个坐标是不是刚被我们命令过（含 ±4px 容差）。"""
+        tol = cls.COMMAND_POS_TOLERANCE_PX
+        return any(abs(pos[0] - x) <= tol and abs(pos[1] - y) <= tol for x, y in command_positions)
 
 
 class SafetyGate:
