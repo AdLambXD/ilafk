@@ -62,3 +62,116 @@ def test_empty_active_means_no_profile(tmp_path):
     profiles.page("A", create=True)
     assert profiles.active_profile() is None
     assert profiles.order() == [] and profiles.targets() == {} and profiles.strict() is False
+
+
+# ---------------- 新字段：mode / enhance / allow_unknown ----------------
+
+_DEFAULTS_TOML = """
+active = "p"
+
+[profiles.p]
+build_order = [
+    { name = "仓库", target_level = 3 },
+]
+"""
+
+_EXPLICIT_TOML = """
+active = "p"
+
+[profiles.p]
+allow_unknown = true
+build_order = [
+    { name = "仓库", target_level = 3, mode = "priority" },
+    { name = "某活动建筑", mode = "never" },
+    { name = "船坞", target_level = 5, enhance = false },
+]
+"""
+
+
+def test_new_fields_have_defaults(tmp_path):
+    path = tmp_path / "profiles.toml"
+    path.write_text(_DEFAULTS_TOML, encoding="utf-8")
+    profiles = Profiles(path)
+    profiles.load(force=True)
+    profile = profiles.active_profile()
+    assert profile is not None
+    assert profile.build_order[0].mode == "normal"
+    assert profile.build_order[0].enhance is True
+    assert profile.allow_unknown is False
+    assert profiles.allow_unknown() is False
+
+
+def test_new_fields_are_read(tmp_path):
+    path = tmp_path / "profiles.toml"
+    path.write_text(_EXPLICIT_TOML, encoding="utf-8")
+    profiles = Profiles(path)
+    profiles.load(force=True)
+    profile = profiles.active_profile()
+    assert profile is not None
+    assert profile.allow_unknown is True
+    assert profiles.allow_unknown() is True
+    assert profiles.modes() == {"仓库": "priority", "某活动建筑": "never", "船坞": "normal"}
+    flags = {step.name: step.enhance for step in profile.build_order}
+    assert flags == {"仓库": True, "某活动建筑": True, "船坞": False}
+
+
+def test_unknown_mode_falls_back_to_normal(tmp_path):
+    path = tmp_path / "profiles.toml"
+    path.write_text(
+        'active = "p"\n[profiles.p]\nbuild_order = [{ name = "仓库", target_level = 3, mode = "xxx" }]\n',
+        encoding="utf-8",
+    )
+    profiles = Profiles(path)
+    profiles.load(force=True)
+    step = profiles.active_profile().build_order[0]
+    assert step.mode == "normal"
+    assert step.target_level == 3
+
+
+def test_new_fields_roundtrip(tmp_path):
+    profiles = make(tmp_path)
+    profile = profiles.page("速本", create=True)
+    profile.allow_unknown = True
+    profile.build_order = [
+        Step("仓库", 3, "priority", True),
+        Step("某活动建筑", 0, "never", True),
+        Step("船坞", 5, "normal", False),
+    ]
+    profiles.active = "速本"
+    profiles.save()
+
+    loaded = make(tmp_path)
+    loaded.load(force=True)
+    profile2 = loaded.active_profile()
+    assert profile2 is not None
+    assert profile2.allow_unknown is True
+    assert [(s.name, s.target_level, s.mode, s.enhance) for s in profile2.build_order] == [
+        ("仓库", 3, "priority", True),
+        ("某活动建筑", 0, "never", True),
+        ("船坞", 5, "normal", False),
+    ]
+
+
+def test_defaults_are_not_written(tmp_path):
+    profiles = make(tmp_path)
+    profile = profiles.page("速本", create=True)
+    profile.build_order = [Step("仓库", 3)]
+    profiles.active = "速本"
+    profiles.save()
+    text = (tmp_path / "profiles.toml").read_text(encoding="utf-8")
+    assert "mode =" not in text
+    assert "enhance =" not in text
+    assert "allow_unknown" not in text
+
+
+def test_real_config_has_new_fields(tmp_path):
+    profiles = Profiles()
+    profiles.load(force=True)
+    profile = profiles.active_profile()
+    assert profile is not None
+    targets = profile.targets()
+    assert targets["舰队通讯中心"] == 1
+    assert profile.allow_unknown is False
+    modes = profile.modes()
+    assert modes["金属炼化工厂"] == "priority"
+    assert modes["晶体合成工厂"] == "priority"

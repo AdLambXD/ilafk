@@ -32,14 +32,27 @@ log = logging.getLogger(__name__)
 
 PROFILES_FILE = CONFIG_DIR / "profiles.toml"
 
+# 路线图条目的三种模式（00-conventions §12）
+MODE_NORMAL = "normal"
+MODE_PRIORITY = "priority"
+MODE_NEVER = "never"
+MODES = (MODE_NORMAL, MODE_PRIORITY, MODE_NEVER)
+
 
 @dataclass
 class Step:
     name: str
     target_level: int = 0
+    mode: str = MODE_NORMAL
+    enhance: bool = True
 
     def label(self) -> str:
-        return f"{self.name} → {self.target_level} 级" if self.target_level else f"{self.name}（不限）"
+        base = f"{self.name} → {self.target_level} 级" if self.target_level else f"{self.name}（不限）"
+        if self.mode == MODE_NEVER:
+            return f"{base}（不升）"
+        if self.mode == MODE_PRIORITY:
+            return f"{base}（优先）"
+        return base
 
 
 @dataclass
@@ -49,12 +62,22 @@ class Profile:
     strict: bool = False
     locked_buildings: list[str] = field(default_factory=list)
     build_order: list[Step] = field(default_factory=list)
+    # 名单外的建筑是否允许点（默认不允许：历史上误点横幅就是从这里钻进去的）
+    allow_unknown: bool = False
+
 
     def order_names(self) -> list[str]:
         return [step.name for step in self.build_order]
 
     def targets(self) -> dict[str, int]:
         return {step.name: step.target_level for step in self.build_order}
+
+    def modes(self) -> dict[str, str]:
+        return {step.name: step.mode for step in self.build_order}
+
+    def enhance_flags(self) -> dict[str, bool]:
+        return {step.name: step.enhance for step in self.build_order}
+
 
 
 class Profiles:
@@ -79,13 +102,30 @@ class Profiles:
                 step_name = str(entry.get("name", "")).strip()
                 if not step_name:
                     continue
-                steps.append(Step(step_name, int(entry.get("target_level", 0) or 0)))
+                mode = str(entry.get("mode") or MODE_NORMAL).strip().lower()
+                if mode not in MODES:
+                    log.warning(
+                        "方案「%s」里「%s」的 mode=%r 不认识，按 normal 处理",
+                        name,
+                        step_name,
+                        entry.get("mode"),
+                    )
+                    mode = MODE_NORMAL
+                steps.append(
+                    Step(
+                        name=step_name,
+                        target_level=int(entry.get("target_level", 0) or 0),
+                        mode=mode,
+                        enhance=bool(entry.get("enhance", True)),
+                    )
+                )
             profiles[str(name)] = Profile(
                 name=str(name),
                 note=str(raw.get("note") or ""),
                 strict=bool(raw.get("strict", False)),
                 locked_buildings=[str(x) for x in raw.get("locked_buildings") or []],
                 build_order=steps,
+                allow_unknown=bool(raw.get("allow_unknown", False)),
             )
         self.profiles = profiles
 
@@ -97,10 +137,18 @@ class Profiles:
                 "strict": bool(profile.strict),
                 "locked_buildings": list(profile.locked_buildings),
             }
-            entry["build_order"] = [
-                {"name": step.name, "target_level": int(step.target_level)}
-                for step in profile.build_order
-            ]
+            # 默认值不落盘：配置文件里只出现"与默认不同"的字段，读起来才不吵
+            if profile.allow_unknown:
+                entry["allow_unknown"] = True
+            steps: list[dict] = []
+            for step in profile.build_order:
+                item: dict = {"name": step.name, "target_level": int(step.target_level)}
+                if step.mode != MODE_NORMAL:
+                    item["mode"] = step.mode
+                if not step.enhance:
+                    item["enhance"] = False
+                steps.append(item)
+            entry["build_order"] = steps
             data["profiles"][profile.name] = entry
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.path.open("wb") as fh:
@@ -134,7 +182,10 @@ class Profiles:
             note=f"复制自 {source}",
             strict=origin.strict,
             locked_buildings=list(origin.locked_buildings),
-            build_order=[Step(step.name, step.target_level) for step in origin.build_order],
+            build_order=[
+                Step(step.name, step.target_level, step.mode, step.enhance) for step in origin.build_order
+            ],
+            allow_unknown=origin.allow_unknown,
         )
         self.profiles[target] = clone
         return clone
@@ -156,6 +207,14 @@ class Profiles:
     def targets(self) -> dict[str, int]:
         profile = self.active_profile()
         return profile.targets() if profile else {}
+
+    def modes(self) -> dict[str, str]:
+        profile = self.active_profile()
+        return profile.modes() if profile else {}
+
+    def allow_unknown(self) -> bool:
+        profile = self.active_profile()
+        return bool(profile.allow_unknown) if profile else False
 
     def locked(self, extra: list[str] | None = None) -> list[str]:
         profile = self.active_profile()

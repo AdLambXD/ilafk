@@ -9,6 +9,8 @@ active = "速本"
 note = "按用户 2026-12-09 给的全建筑表（1~10 级）排列，必建项见注释"
 strict = false
 locked_buildings = []
+# 名单外的建筑一律不点（防止把活动横幅/装备生效中当建筑）。真要放开再改 true。
+allow_unknown = false
 build_order = [
     # ---- 等级 1 ----
     { name = "外交管理中心", target_level = 1 },
@@ -25,11 +27,11 @@ build_order = [
     { name = "驱逐舰船坞设备", target_level = 5 },
 
     # ---- 等级 3 ----
-    { name = "舰队通讯中心", target_level = 5 },
+    { name = "舰队通讯中心", target_level = 1 },   # 满级 5，但只升到 1 级（用户指定，省资源）
     { name = "增援指挥中心", target_level = 1 },
     { name = "通用港口3", target_level = 4 },
-    { name = "金属炼化工厂", target_level = 5 },   # 必建
-    { name = "晶体合成工厂", target_level = 5 },   # 必建
+    { name = "金属炼化工厂", target_level = 5, mode = "priority" },   # 必建
+    { name = "晶体合成工厂", target_level = 5, mode = "priority" },   # 必建
     { name = "主力舰生产线I", target_level = 5 },
     { name = "居住区", target_level = 3 },          # 必建
 
@@ -90,6 +92,11 @@ build_order = [
     { name = "军事港口5", target_level = 3 },
     { name = "采集研究中心", target_level = 3 },
     { name = "战备维护仓库", target_level = 4 },
+
+    # ---- 可选的写法（下面是注释，不生效）----
+    # { name = "某栋不想升的", mode = "never" },                       # 黑名单：永不点，连卡片都不进
+    # { name = "某栋要提前升的", target_level = 4, mode = "priority" }, # 必升之后、普通之前
+    # { name = "主力舰生产线2", target_level = 5, enhance = false },    # 只升级，不点强化
 ]
 
 [profiles."均衡"]
