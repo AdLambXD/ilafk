@@ -79,17 +79,27 @@ to = "星图"
 note = "左下「返回地图」"
 
 [[pages."基地主界面".elements]]
-name = "text_queue_time"
-type = "text"
+name = "timer_expand"
+type = "timer"
 box = [
     0.446094,
     0.868125,
     0.552734,
     0.919375,
 ]
-expect = "\\d{1,3}:\\d{2}(:\\d{2})?"
-note = "建造倒计时（当前账号只在建造时出现，待验证）"
+note = "扩建倒计时，读不到 = 没在扩建（平时这里只是装饰图）"
 optional = true
+
+[[pages."基地主界面".elements]]
+name = "timer_zone"
+type = "timers"
+box = [
+    0.545,
+    0.905,
+    0.905,
+    0.995,
+]
+note = "建筑升级倒计时药丸，只读，永不点击"
 
 [[pages."基地主界面".elements]]
 name = "text_queue_counter"

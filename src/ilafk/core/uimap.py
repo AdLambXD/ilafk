@@ -9,6 +9,10 @@
     list    列表区：整块框选，按 y 分行、按 x 分列，给卡片识别用
     button  点击区：点了会到 to 指定的页面
     back    返回区：同上，语义上表示"回上一页"
+    timer   单框倒计时：固定位置只有一个计时（扩建）
+    timers  倒计时区域：区域内发现若干"药丸"，只读、永不点击
+    drag    拖拽区：按住左键拖 (dx, dy)
+    digit   数字区：模板匹配读数字（基地等级）
 
 文件由校准中心生成，也可以手改。坐标全部是归一化（0~1，相对游戏客户区），
 换分辨率不用重标。
@@ -24,12 +28,34 @@ from pathlib import Path
 
 import tomli_w
 
+from .ocr import parse_seconds
 from .paths import TEMPLATES, UI_MAP_FILE
 from .vision import TemplateCache, find_best
 
 log = logging.getLogger(__name__)
 
-ELEMENT_TYPES = ("anchor", "text", "image", "list", "button", "back", "drag", "digit")
+ELEMENT_TYPES = (
+    "anchor",
+    "text",
+    "image",
+    "list",
+    "button",
+    "back",
+    "drag",
+    "digit",
+    "timer",
+    "timers",
+)
+
+# 倒计时文字只有十几像素高，OCR 的置信度普遍偏低，卡太严会把真实计时漏掉
+TIMER_MIN_SCORE = 0.3
+# 区域发现时建筑名必须在时间左边这个距离内，超出就是隔壁药丸的名字
+TIMER_OWNER_MAX_DX = 200
+# 建筑名和下面的时间在纵向上"相接"的容差（OCR 两框实测间隙 0~1px）
+TIMER_ROW_TOL = 6
+# 区域发现出来的都是建筑升级药丸，扩建走 timer 固定框
+TIMER_KIND_BUILD = "build"
+TIMER_PREFIX = "timer_"
 
 # 页面认定的最低分（锚点模板分）
 PAGE_THRESHOLD = 0.85
@@ -37,9 +63,10 @@ PAGE_THRESHOLD = 0.85
 HEADER = (
     "# 界面地图：由 `uv run ilafk calibrate` 生成，也可以手改。\n"
     "# 坐标是归一化 0~1（相对游戏客户区），换分辨率不用重标。\n"
-    "# type: anchor / text / image / list / button / back\n"
+    "# type: anchor / text / image / list / button / back / drag / digit / timer / timers\n"
     "#   anchor 识别基准；text 数据区(可配 expect 正则)；image 状态图；\n"
     "#   list 列表区(rows/cols)；button 点击区(to=目标页)；back 返回区\n"
+    "#   timer 单框倒计时；timers 倒计时区域(只读，永不点击)\n"
 )
 
 
@@ -59,6 +86,9 @@ class Element:
     cols: int | None = None
     note: str | None = None
     optional: bool = False
+    # timer/timers 的倒计时形态提示（"hms" / "dhms"）：只做日志与 HUD 展示，
+    # 真正的解析一律交给 parse_seconds，配置写错也不会读出错误秒数
+    format: str = "hms"
     # drag 类型：从框中心按住左键拖 (dx, dy) 像素（屏幕像素，dy 负数=向上）
     dx: int = 0
     dy: int = 0
@@ -123,6 +153,20 @@ class PageMap:
     def anchors(self) -> list[Element]:
         return self.of_type("anchor")
 
+    def read_timers(
+        self,
+        frame,
+        element: Element,
+        ocr,
+        scale: float = 2.0,
+        owner_max_dx: int = TIMER_OWNER_MAX_DX,
+        row_tol: int = TIMER_ROW_TOL,
+    ) -> list[Timer]:
+        """读本页某个 timer/timers 元素的倒计时（只读，读不到就是空列表）。"""
+        return read_timers(
+            frame, element, ocr, scale=scale, owner_max_dx=owner_max_dx, row_tol=row_tol
+        )
+
 
 @dataclass
 class ElementHit:
@@ -146,6 +190,22 @@ class CardRow:
         if self.cur is None or self.total is None:
             return self.name
         return f"{self.name} {self.cur}/{self.total}"
+
+
+@dataclass
+class Timer:
+    """画面上读到的一个倒计时（等待的唯一数据来源）。
+
+    seconds=None 是"读到了文字但没解析出来"，不是"已到期"；0 才是确认到期。
+    owner 只用于 HUD/日志与"必升补位"提示，读不到名字照样返回这个计时。
+    """
+
+    id: str
+    kind: str
+    owner: str | None
+    raw: str
+    seconds: int | None
+    box: tuple[float, float, float, float]
 
 
 def parse_card_level(text: str) -> tuple[int, int] | None:
@@ -173,6 +233,167 @@ def parse_card_level(text: str) -> tuple[int, int] | None:
 def clean_card_name(text: str) -> str:
     """OCR 常在名字前后粘上边框（「主力舰生产线l」）：只留汉字和数字。"""
     return re.sub(r"^[^\u4e00-\u9fff\d]+|[^\u4e00-\u9fff\d]+$", "", text or "")
+
+
+# ---------------- 倒计时 ----------------
+_TIMER_TAIL_RE = re.compile(r"\d{1,3}\s*[:：]\s*\d")
+
+
+def _has_chinese(text: str) -> bool:
+    return any("\u4e00" <= ch <= "\u9fff" for ch in text or "")
+
+
+def _label_of(text: str) -> str:
+    """药丸上的建筑名：切掉粘在后面的时间，去边框、去空格，只剩汉字和尾巴数字。"""
+    head = _TIMER_TAIL_RE.split(text or "", maxsplit=1)[0]
+    return clean_card_name(head).replace(" ", "")
+
+
+def _timer_kind(element: Element) -> str:
+    """timer_expand → "expand"；timers 区域发现出来的都是建筑药丸 → "build"。"""
+    if element.type == "timers":
+        return TIMER_KIND_BUILD
+    if element.name.startswith(TIMER_PREFIX):
+        return element.name[len(TIMER_PREFIX):]
+    return element.name
+
+
+def _timer_id(kind: str, owner: str | None, px: tuple[int, int, int, int]) -> str:
+    """稳定 key：有名字用名字，没有名字用横向位置（同一颗药丸跨帧不变）。"""
+    if owner:
+        return f"{kind}:{owner}"
+    if kind == TIMER_KIND_BUILD:
+        return f"{kind}@{int((px[0] + px[2]) / 2)}px"
+    return kind
+
+
+def _frame_px_box(
+    box: tuple[int, int, int, int], scale: float, x0: int, y0: int
+) -> tuple[int, int, int, int]:
+    """ROI 放大后的像素框 → 整帧原始像素框。"""
+    return (
+        int(box[0] / scale) + x0,
+        int(box[1] / scale) + y0,
+        int(box[2] / scale) + x0,
+        int(box[3] / scale) + y0,
+    )
+
+
+def _normalized_box(
+    px: tuple[int, int, int, int], width: int, height: int
+) -> tuple[float, float, float, float]:
+    """像素框 → 整帧归一化框（归一时夹在 0~1，越界越不出屏幕）。"""
+
+    def fix(value: float) -> float:
+        return round(min(1.0, max(0.0, value)), 6)
+
+    return (fix(px[0] / width), fix(px[1] / height), fix(px[2] / width), fix(px[3] / height))
+
+
+def _same_pill(
+    owner_px: tuple[int, int, int, int], time_px: tuple[int, int, int, int], row_tol: int
+) -> bool:
+    """名字和这个时间是不是同一颗药丸：纵向相接或重叠。
+
+    OCR 把药丸拆成「名字一行 + 时间一行」两框，实测两框纵向相接
+    （名字底边 1522 / 时间顶边 1521）。所以不能只比中心 y，
+    否则同一颗药丸的名字永远差 20 多像素，owner 永远读不到。
+    """
+    return owner_px[3] >= time_px[1] - row_tol and owner_px[1] <= time_px[3] + row_tol
+
+
+def _find_owner(
+    items: list,
+    boxes: list[tuple[int, int, int, int]],
+    time_px: tuple[int, int, int, int],
+    max_dx: int,
+    row_tol: int,
+) -> str | None:
+    """在时间左边同一颗药丸里找最近的建筑名；找不到就返回 None（宁可少名字）。
+
+    横向按「左边缘」比，不按中心：药丸上名字和时间左对齐，名字更宽，
+    中心反而在时间右边（实测名字中心 1675、时间中心 1651），
+    用中心差会把同一颗药丸的名字判成"在右边"而漏掉。
+    """
+    best: tuple[float, str] | None = None
+    for item, px in zip(items, boxes, strict=True):
+        if parse_seconds(item.text) is not None:
+            continue
+        label = _label_of(item.text)
+        if len(label) < 2 or not _has_chinese(label):
+            continue
+        dx = time_px[0] - px[0]
+        if dx < 0 or dx >= max_dx:
+            continue
+        if not _same_pill(px, time_px, row_tol):
+            continue
+        if best is None or dx < best[0]:
+            best = (dx, label)
+    return best[1] if best else None
+
+
+def read_timers(
+    frame,
+    element: Element,
+    ocr,
+    scale: float = 2.0,
+    owner_max_dx: int = TIMER_OWNER_MAX_DX,
+    row_tol: int = TIMER_ROW_TOL,
+) -> list[Timer]:
+    """读 timer/timers 元素里的倒计时；读不到返回 []，绝不抛异常、绝不猜。
+
+    timer  固定框（扩建）：位置恒定，只有一个计时，取第一个解析得出的文字。
+    timers 区域发现（建筑药丸）：药丸跟着图标横向移动，固定框必然错位，
+           所以整块区域 OCR 一遍，再把时间左边那颗药丸上的中文认成建筑名。
+    只读：不产生点击，也不写 to。
+    """
+    if element.type not in ("timer", "timers"):
+        return []
+    image = getattr(frame, "image", None)
+    if image is None or getattr(image, "size", 0) == 0:
+        return []
+    height, width = image.shape[:2]
+    x0, y0, x1, y1 = element.px(width, height)
+    roi = image[y0:y1, x0:x1]
+    if roi.size == 0:
+        return []
+    import cv2
+
+    # 药丸上的字只有十几像素高，原尺寸 OCR 基本是噪声，放大 2x 才读得准
+    big = cv2.resize(roi, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+    try:
+        items = list(ocr.read(big, min_score=TIMER_MIN_SCORE))
+    except Exception as exc:  # OCR 是外部依赖，坏了只是这一轮读不到
+        log.warning("读计时器失败（%s）：%s", element.name, exc)
+        return []
+
+    boxes = [_frame_px_box(item.box, scale, x0, y0) for item in items]
+    kind = _timer_kind(element)
+    timers: list[Timer] = []
+    for item, px in zip(items, boxes, strict=True):
+        seconds = parse_seconds(item.text)
+        if seconds is None:
+            continue
+        owner: str | None = None
+        if element.type == "timers":
+            owner = _find_owner(items, boxes, px, owner_max_dx, row_tol)
+            if owner is None and _has_chinese(item.text):
+                # OCR 偶发把「名字 + 时间」并成一行，名字就在自己身上
+                owner = _label_of(item.text) or None
+        timers.append(
+            Timer(
+                id=_timer_id(kind, owner, px),
+                kind=kind,
+                owner=owner,
+                raw=item.text,
+                seconds=seconds,
+                box=_normalized_box(px, width, height),
+            )
+        )
+        if element.type == "timer":
+            break  # 固定框只可能存在一个计时
+    timers.sort(key=lambda timer: timer.box[0])
+    return timers
 
 
 class UiMap:
@@ -234,6 +455,8 @@ class UiMap:
                     entry["note"] = element.note
                 if element.optional:
                     entry["optional"] = True
+                if element.format and element.format != "hms":
+                    entry["format"] = element.format
                 if element.dx or element.dy:
                     entry["dx"] = int(element.dx)
                     entry["dy"] = int(element.dy)
@@ -272,6 +495,7 @@ class UiMap:
             cols=int(raw["cols"]) if raw.get("cols") else None,
             note=raw.get("note"),
             optional=bool(raw.get("optional", False)),
+            format=str(raw.get("format") or "hms"),
             dx=int(raw.get("dx", 0) or 0),
             dy=int(raw.get("dy", 0) or 0),
         )
@@ -366,6 +590,20 @@ class UiMap:
     def buttons(self, page_name: str) -> list[Element]:
         page = self.page(page_name)
         return page.of_type("button", "back") if page else []
+
+    def read_timers(
+        self,
+        frame,
+        element: Element,
+        ocr,
+        scale: float = 2.0,
+        owner_max_dx: int = TIMER_OWNER_MAX_DX,
+        row_tol: int = TIMER_ROW_TOL,
+    ) -> list[Timer]:
+        """和 read_text / read_cards 一样从 UiMap 进；读计时不需要页面状态。"""
+        return read_timers(
+            frame, element, ocr, scale=scale, owner_max_dx=owner_max_dx, row_tol=row_tol
+        )
 
     def read_cards(self, frame, element: Element, ocr, scale: float = 1.6, row_tol: int = 24) -> list[CardRow]:
         """读 list 元素里的建筑卡片：名字 + 当前/满级 + 点击坐标。

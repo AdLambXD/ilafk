@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import threading
+import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -26,6 +27,20 @@ class OcrItem:
 
 _NUMBER_RE = re.compile(r"[-+]?\d[\d,，.]*")
 _UNIT = {"万": 1e4, "亿": 1e8, "k": 1e3, "K": 1e3, "M": 1e6, "w": 1e4, "W": 1e4}
+
+# 倒计时上最容易读花的字符：O/0、I/l/|/1 混认
+_CLOCK_CONFUSABLE = str.maketrans({"O": "0", "o": "0", "I": "1", "l": "1", "|": "1"})
+# 只清洗"像时钟"的片段（数字/冒号连成的一串），免得把建筑名里的 l、O 改成数字
+_CLOCK_RUN_RE = re.compile(r"[0-9OoIl|:]{4,}")
+# 每段放宽到 1~3 位：OCR 丢前导零时 1:4:6 也是 01:04:06
+_HMS_RE = re.compile(r"(\d{1,3})\s*:\s*(\d{1,2})\s*:\s*(\d{1,2})")
+_MS_RE = re.compile(r"(\d{1,3})\s*:\s*(\d{1,2})")
+
+
+def _clean_clock(text: str) -> str:
+    """把读花的倒计时还原成 01:23:45：全角→半角、中文冒号→英文、O/I/l→0/1。"""
+    fixed = unicodedata.normalize("NFKC", text or "")
+    return _CLOCK_RUN_RE.sub(lambda m: m.group(0).translate(_CLOCK_CONFUSABLE), fixed)
 
 
 def parse_number(text: str) -> float | None:
@@ -51,13 +66,17 @@ def parse_seconds(text: str) -> int | None:
     """解析倒计时：01:23:45 / 12:34 / 3天2小时 / 4小时12分。"""
     if not text:
         return None
-    compact = text.replace(" ", "")
-    m = re.search(r"(\d+):(\d{2}):(\d{2})", compact)
+    cleaned = _clean_clock(text)
+    # 时钟正则只在冒号两侧宽容空格：OCR 把「通用港口4 01:14:06」读成一行时，
+    # 去掉空格会变成「通用港口401:14:06」，段位凭空多一位
+    m = _HMS_RE.search(cleaned)
     if m:
         return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + int(m.group(3))
-    m = re.search(r"(\d+):(\d{2})", compact)
+    # 兜底：只剩两段，按「分:秒」解释
+    m = _MS_RE.search(cleaned)
     if m:
         return int(m.group(1)) * 60 + int(m.group(2))
+    compact = cleaned.replace(" ", "")
     total = 0
     found = False
     for pattern, factor in (

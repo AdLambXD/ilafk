@@ -52,6 +52,8 @@ TYPE_LABEL = {
     "back": "返回区",
     "drag": "拖拽",
     "digit": "数字(模板)",
+    "timer": "倒计时(固定框)",
+    "timers": "倒计时(区域)",
 }
 TYPE_COLOR = {
     "anchor": "#ffd479",
@@ -62,6 +64,8 @@ TYPE_COLOR = {
     "back": "#ff5d5d",
     "drag": "#ff66cc",
     "digit": "#66ffd9",
+    "timer": "#ffd166",
+    "timers": "#f78c6c",
 }
 SAFE_NAME = re.compile(r"[^0-9A-Za-z_\u4e00-\u9fff]+")
 
