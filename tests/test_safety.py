@@ -23,6 +23,11 @@ def test_note_real_marks_recent():
 
 def test_inject_window_swallows_events(monkeypatch):
     watcher = RealInputWatcher()
+    pos = [500, 500]
+    # 不 monkeypatch 的话这个用例会读真机：本机此刻正好按着某个键（Shift/Ctrl）
+    # 或鼠标键，`_poll` 就会记成真人输入，测试随机变红。
+    _patch_inputs(monkeypatch, pos=pos, idle=300)
+    watcher._last_pos = (500, 500)
     watcher.note_inject(0.05)
     watcher._poll()  # 窗口内：不应该把自己注入的动作记成真人
     assert watcher.real_recent(700) is False
