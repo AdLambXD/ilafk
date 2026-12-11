@@ -51,7 +51,7 @@ def page():
     uimap = UiMap(UI_MAP_FILE)
     uimap.load(force=True)
     found = uimap.page(PAGE)
-    assert found is not None, f"ui_map.toml 里没有「{PAGE}」页"
+    assert found is not None, f"ui.toml 里没有「{PAGE}」页"
     return found
 
 
@@ -136,13 +136,13 @@ def test_empty_region_returns_empty_list(page, ocr):
 
 def test_timer_types_and_format_survive_roundtrip(tmp_path):
     """新类型和新字段要能存盘再读回来，否则校准中心一保存就把它们抹掉。"""
-    uimap = UiMap(tmp_path / "ui_map.toml")
+    uimap = UiMap(tmp_path / "ui.toml")
     page = uimap.page(PAGE, create=True)
     page.elements.append(Element("timer_expand", "timer", (0.446, 0.868, 0.553, 0.919), optional=True))
     page.elements.append(Element("timer_zone", "timers", (0.545, 0.905, 0.905, 0.995), format="dhms"))
     uimap.save()
 
-    loaded = UiMap(tmp_path / "ui_map.toml")
+    loaded = UiMap(tmp_path / "ui.toml")
     loaded.load(force=True)
     elements = loaded.pages[PAGE].elements
     assert [(e.name, e.type) for e in elements] == [("timer_expand", "timer"), ("timer_zone", "timers")]

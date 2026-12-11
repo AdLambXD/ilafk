@@ -2,7 +2,7 @@
 
 四个页签：
 
-    页面 / 区域  框选识别基准、数据区、列表区、按钮、返回，写 assets/ui_map.toml
+    页面 / 区域  框选识别基准、数据区、列表区、按钮、返回，写 assets/ui.toml
     按键         点动作 → 按一下键 → 写 config/hotkeys.toml
     诊断         当前是哪页 / 验证本页（逐区域判定 + 标注图）
     自检         窗口 / 抓帧 / 分辨率 / DPI / OCR / 热键
@@ -950,14 +950,14 @@ class CalibrationCenter:
     def _autosave(self) -> None:
         """每次增删改都落盘，避免"框了半天忘了 Ctrl+S"。"""
         if self._disk_changed():
-            self.status.set("ui_map.toml 被外部改过了，自动保存已暂停；按 Ctrl+S 选择「覆盖 / 重新载入」")
+            self.status.set("ui.toml 被外部改过了，自动保存已暂停；按 Ctrl+S 选择「覆盖 / 重新载入」")
             return
         try:
             self.uimap.save()
         except Exception as exc:  # pragma: no cover - 磁盘问题才走到
             self.status.set(f"自动保存失败：{exc}")
             return
-        self.status.set(f"已自动保存 ui_map.toml（{len(self.uimap.pages)} 个页面）")
+        self.status.set(f"已自动保存 ui.toml（{len(self.uimap.pages)} 个页面）")
 
     # ================= 截图上框（兜底模式） =================
     def _canvas_to_frame(self, cx: float, cy: float) -> tuple[int, int]:
@@ -1088,7 +1088,7 @@ class CalibrationCenter:
 
     # ================= 保存 / 诊断 =================
     def _disk_changed(self) -> bool:
-        """ui_map.toml 是否被别的程序/手动改过（防止把外部修改冲掉）。"""
+        """ui.toml 是否被别的程序/手动改过（防止把外部修改冲掉）。"""
         try:
             return self.uimap.path.exists() and self.uimap.path.stat().st_mtime != self.uimap._mtime
         except OSError:
@@ -1097,8 +1097,8 @@ class CalibrationCenter:
     def save(self) -> None:
         if self._disk_changed():
             answer = messagebox.askyesnocancel(
-                "ui_map.toml 已被外部修改",
-                "磁盘上的 ui_map.toml 和本窗口载入时不一样了（可能刚手改过，或另一份在保存）。\n\n"
+                "ui.toml 已被外部修改",
+                "磁盘上的 ui.toml 和本窗口载入时不一样了（可能刚手改过，或另一份在保存）。\n\n"
                 "是 = 用本窗口的内容覆盖\n"
                 "否 = 重新载入磁盘上的版本（本窗口未保存的修改会丢）\n"
                 "取消 = 什么都不做",
@@ -1109,7 +1109,7 @@ class CalibrationCenter:
                 self.uimap.load(force=True)
                 self._refresh_pages()
                 self._redraw()
-                self.status.set("已重新载入磁盘上的 ui_map.toml")
+                self.status.set("已重新载入磁盘上的 ui.toml")
                 return
         try:
             self.uimap.save()

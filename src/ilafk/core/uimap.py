@@ -1,4 +1,4 @@
-"""界面地图：页面、区域、按钮跳转全部来自 assets/ui_map.toml。
+"""界面地图：页面、区域、按钮跳转全部来自 assets/ui.toml。
 
 设计目标：**界面知识不再散落在代码里**。
 每个页面由若干「元素」描述：
@@ -92,6 +92,10 @@ class Element:
     # drag 类型：从框中心按住左键拖 (dx, dy) 像素（屏幕像素，dy 负数=向上）
     dx: int = 0
     dy: int = 0
+    # anchor 专用：这个锚点自己的认定阈值，None = 用全局 PAGE_THRESHOLD。
+    # 有的锚点天生分数就低（星图底部页签选中时 0.62~0.71），拿全局 0.85 卡它
+    # 等于永远认不出来；有的锚点反过来要抬到 0.90 才不会和别的页面混。
+    threshold: float | None = None
 
     # ---------------- 坐标 ----------------
     def px(self, width: int, height: int) -> tuple[int, int, int, int]:
@@ -397,7 +401,7 @@ def read_timers(
 
 
 class UiMap:
-    """ui_map.toml 的读写 + 页面识别。"""
+    """ui.toml 的读写 + 页面识别。"""
 
     def __init__(self, path: Path | None = None) -> None:
         self.path = path or UI_MAP_FILE
@@ -460,6 +464,8 @@ class UiMap:
                 if element.dx or element.dy:
                     entry["dx"] = int(element.dx)
                     entry["dy"] = int(element.dy)
+                if element.threshold is not None:
+                    entry["threshold"] = float(element.threshold)
                 entries.append(entry)
             page_data: dict = {"elements": entries}
             if page.priority:
@@ -498,6 +504,7 @@ class UiMap:
             format=str(raw.get("format") or "hms"),
             dx=int(raw.get("dx", 0) or 0),
             dy=int(raw.get("dy", 0) or 0),
+            threshold=float(raw["threshold"]) if raw.get("threshold") is not None else None,
         )
 
     # ---------------- 编辑辅助 ----------------
@@ -529,18 +536,29 @@ class UiMap:
         return f"{base}_{index}"
 
     # ---------------- 识别 ----------------
-    def match_pages(self, image) -> list[tuple[PageMap, float]]:
-        """每个页面的分数 = 锚点最高分；按分数降序。"""
-        results: list[tuple[PageMap, float]] = []
+    def _page_scores(self, image) -> list[tuple[PageMap, float, float]]:
+        """每个页面 `(页面, 锚点最高分, 那个锚点自己的阈值)`，按分数降序。
+
+        阈值跟着"评分最高的那个锚点"走：一个页面只要有锚点达到了它自己的
+        阈值就算认出来。细调过的锚点（比如星图 0.70）不会被全局 0.85 卡死。
+        """
+        results: list[tuple[PageMap, float, float]] = []
         for page in self.pages.values():
             best = 0.0
+            need = self.threshold
             for anchor in page.anchors:
                 score = self.match_element(image, anchor)
-                best = max(best, score)
-            results.append((page, best))
+                if score > best:
+                    best = score
+                    need = anchor.threshold if anchor.threshold is not None else self.threshold
+            results.append((page, best, need))
         # 分数相同时按 priority 决胜负，避免「基地建设」和「建筑详情」同为 1.000 时选错
         results.sort(key=lambda item: (item[1], item[0].priority), reverse=True)
         return results
+
+    def match_pages(self, image) -> list[tuple[PageMap, float]]:
+        """每个页面的分数 = 锚点最高分；按分数降序。"""
+        return [(page, score) for page, score, _need in self._page_scores(image)]
 
     def detect(self, image) -> tuple[PageMap | None, float]:
         """命中阈值以上的页面里，先比 priority，再比分数。
@@ -549,7 +567,7 @@ class UiMap:
         两个页面的分数都接近 1.000（0.9997 vs 0.9994），分数差纯属噪声。
         用 priority 表达"更具体的页面优先"才稳定。
         """
-        qualified = [(page, score) for page, score in self.match_pages(image) if score >= self.threshold]
+        qualified = [(page, score) for page, score, need in self._page_scores(image) if score >= need]
         if not qualified:
             return None, 0.0
         qualified.sort(key=lambda item: (item[0].priority, item[1]), reverse=True)

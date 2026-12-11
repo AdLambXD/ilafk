@@ -161,7 +161,7 @@ uv run ilafk fit        # 用录到的轨迹拟合拟人参数
 
 | 页签 | 做什么 |
 | --- | --- |
-| 页面 / 区域 | 框选识别基准、数据区、列表区、按钮、返回；写 `assets/ui_map.toml` |
+| 页面 / 区域 | 框选识别基准、数据区、列表区、按钮、返回；写 `assets/ui.toml` |
 | 按键 | 点动作 → 按一下键 → 写 `config/hotkeys.toml` |
 | 诊断 | 「当前是哪页」给所有页面打分；「验证本页」逐区域判定并出标注图 |
 | 自检 | 窗口 / 抓帧后端 / 分辨率 / DPI / OCR / 热键 |
@@ -193,7 +193,7 @@ uv run ilafk uimap verify --image reports/x.png # 离线验一张图
 | `config/human.toml` | 拟人轨迹参数（可被 `fit` 覆盖） |
 | `config/keymap.toml` | 键盘宏 |
 | `config/mines.toml` | 找矿权重与过滤 |
-| `assets/ui_map.toml` | **界面地图**（校准中心生成：页面 / 区域 / 按钮跳转） |
+| `assets/ui.toml` | **界面地图**（校准中心生成：页面 / 区域 / 按钮跳转） |
 | `assets/regions.toml` | 旧版归一化界面坐标（逐步迁到 ui_map） |
 | `assets/pages.toml` | 旧版页面识别规则 |
 | `assets/templates/` | 锚点模板（`cal_*` 是校准中心裁的） |

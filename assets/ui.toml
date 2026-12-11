@@ -41,6 +41,9 @@ box = [
 ]
 template = "anchor_map_tabs"
 note = "底部「前往寻宝」雷达"
+# 实测 346 张真帧：真星图 ≥0.97，最容易混的帧也要 0.99；选中/缩放状态会掉到 0.62~0.71。
+# 这里只认“很确定”的那一档：认不出也没关系，恢复动作同样是点左下角「基地」。
+threshold = 0.75
 
 [[pages."基地主界面".elements]]
 name = "anchor_base_tab"
@@ -53,6 +56,9 @@ box = [
 ]
 template = "cal_基地主界面_anchor_base_tab"
 note = "底部中间「基地建设」页签"
+# 实测 346 张真帧：基地主界面 0.87~1.00，其它页面最高 0.32，中间是一条干净的空隙。
+# 全局 0.85 只留 0.02 余量（校准标尺画过框的帧掉到 0.757），降到 0.70。
+threshold = 0.70
 
 [[pages."基地主界面".elements]]
 name = "btn_base_build"
@@ -124,6 +130,9 @@ box = [
 ]
 template = "anchor_base_title"
 note = "左上「基地建设」标题（最稳的基准）"
+# 实测：真建设页 0.93~1.00；有 20 帧因为弹层/变暗压到 0.71~0.79（那些帧确实是建设页，
+# 只是标题被压暗），再往下最像的干扰帧只有 0.61。取 0.75 把它们捞回来。
+threshold = 0.75
 
 [[pages."基地建设".elements]]
 name = "anchor_district"
@@ -326,6 +335,8 @@ box = [
 ]
 template = "anchor_detail_info"
 note = "左侧面板右上「i」按钮"
+# 实测：卡片打开时 0.95~1.00，没打开时最高 0.66（别的页面凑巧像）。0.80 是那条空隙的中点。
+threshold = 0.80
 
 [[pages."建筑详情".elements]]
 name = "text_level"

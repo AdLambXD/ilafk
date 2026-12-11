@@ -1,4 +1,4 @@
-"""界面地图（ui_map.toml）的读写与识别测试。"""
+"""界面地图（ui.toml）的读写与识别测试。"""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from ilafk.core.vision import TemplateCache
 
 
 def make_map(tmp_path):
-    uimap = UiMap(tmp_path / "ui_map.toml")
+    uimap = UiMap(tmp_path / "ui.toml")
     uimap.cache = TemplateCache(tmp_path / "templates")
     (tmp_path / "templates").mkdir()
     return uimap
@@ -36,7 +36,7 @@ def test_roundtrip_keeps_chinese_page_names_and_fields(tmp_path):
     )
     uimap.save()
 
-    loaded = UiMap(tmp_path / "ui_map.toml")
+    loaded = UiMap(tmp_path / "ui.toml")
     loaded.load(force=True)
     assert list(loaded.pages) == ["基地建设"]
     elements = loaded.pages["基地建设"].elements
@@ -45,11 +45,11 @@ def test_roundtrip_keeps_chinese_page_names_and_fields(tmp_path):
     assert elements[1].to == "建筑详情"
     assert (elements[2].rows, elements[2].cols) == (4, 3)
     # 头注释写进去了，方便手改
-    assert "界面地图" in (tmp_path / "ui_map.toml").read_text(encoding="utf-8")
+    assert "界面地图" in (tmp_path / "ui.toml").read_text(encoding="utf-8")
 
 
 def test_invalid_box_is_rejected(tmp_path):
-    path = tmp_path / "ui_map.toml"
+    path = tmp_path / "ui.toml"
     path.write_text(
         '[[pages."坏页面".elements]]\nname = "x"\ntype = "anchor"\nbox = [0.5, 0.5, 0.2, 0.6]\n',
         encoding="utf-8",
@@ -60,7 +60,7 @@ def test_invalid_box_is_rejected(tmp_path):
 
 
 def test_unknown_type_is_rejected(tmp_path):
-    path = tmp_path / "ui_map.toml"
+    path = tmp_path / "ui.toml"
     path.write_text(
         '[[pages."坏页面".elements]]\nname = "x"\ntype = "whatever"\nbox = [0.1, 0.1, 0.2, 0.2]\n',
         encoding="utf-8",
@@ -157,7 +157,7 @@ def test_optional_and_priority_roundtrip(tmp_path):
     )
     uimap.save()
 
-    loaded = UiMap(tmp_path / "ui_map.toml")
+    loaded = UiMap(tmp_path / "ui.toml")
     loaded.load(force=True)
     loaded_page = loaded.pages["建筑详情"]
     assert loaded_page.priority == 10
