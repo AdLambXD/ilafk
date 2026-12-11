@@ -5,6 +5,7 @@
     ilafk calibrate  图形化标定区域 / 裁剪模板
     ilafk record     录制真实鼠标轨迹（用于拟人标定）
     ilafk session    录会话：定时存帧 + 元数据（影子模式数据）
+    ilafk shadow     影子对比：一次录像的旧识别 vs 新识别逐帧 diff（只读）
     ilafk fit        用录制数据拟合拟人参数
 """
 
@@ -64,6 +65,12 @@ def _replay(argv: list[str]) -> int:
     return replay_main(argv)
 
 
+def _shadow(argv: list[str]) -> int:
+    from .tools.shadow import main as shadow_main
+
+    return shadow_main(argv)
+
+
 def _clicktest(argv: list[str]) -> int:
     from .tools.clicktest import main as clicktest_main
 
@@ -110,6 +117,13 @@ def main(argv: list[str] | None = None) -> int:
     replay.add_argument("--box")
     replay.add_argument("--session", help="会话目录（ilafk session 的产物）")
     replay.add_argument("--json", help="把逐帧结论写成 jsonl")
+    shadow = sub.add_parser("shadow", help="影子对比：一次录像的旧识别 vs 新识别逐帧 diff（只读）")
+    shadow.add_argument("session", help="会话目录（ilafk session 的产物）")
+    shadow.add_argument("--json", action="store_true", help="输出 JSON（含全部不一致帧）")
+    shadow.add_argument("--limit", type=int, default=10, help="人类可读报告里最多列多少条不一致（默认 10）")
+    shadow.add_argument(
+        "--max-disagree", type=float, default=None, help="不一致比例超过它就退出码 2（默认不检查）"
+    )
     clicktest = sub.add_parser("clicktest", help="输入自检（移动/点击）")
     clicktest.add_argument("--click", nargs=2, type=int, metavar=("X", "Y"))
     uimap_cmd = sub.add_parser("uimap", help="界面地图：list / verify")
@@ -163,6 +177,15 @@ def main(argv: list[str] | None = None) -> int:
         if args.json:
             rest += ["--json", args.json]
         return _replay(rest)
+    if args.cmd == "shadow":
+        rest = [args.session]
+        if args.json:
+            rest.append("--json")
+        if args.limit is not None:
+            rest += ["--limit", str(args.limit)]
+        if args.max_disagree is not None:
+            rest += ["--max-disagree", str(args.max_disagree)]
+        return _shadow(rest)
     if args.cmd == "clicktest":
         rest: list[str] = []
         if args.click:
