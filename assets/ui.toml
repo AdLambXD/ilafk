@@ -283,6 +283,19 @@ note = "「扩建条件未全部满足」横条：出现就是必升没到位，
 optional = true
 
 [[pages."基地建设".elements]]
+name = "btn_panel_close"
+type = "back"
+box = [
+    0.7429,
+    0.2525,
+    0.759,
+    0.2781,
+]
+to = "基地建设"
+note = "「一键升级面板」右上 X：面板盖在这一页上（page 仍是 base_build），X 必须在开发这页找得到"
+optional = true
+
+[[pages."基地建设".elements]]
 name = "expand_conditions"
 type = "list"
 box = [

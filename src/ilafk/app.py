@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import queue
 import time
 
+from .agent.loop import JOURNAL_NAME, JsonlJournal, Loop
+from .agent.profile import profile_from_config
 from .core import win32
 from .core.capture import Capturer
 from .core.config import Config
 from .core.hotkeys import HotkeyManager
 from .core.hud import Hud
-from .core.humanize import Humanizer, profile_from_config
+from .core.humanize import Humanizer
+from .core.humanize import profile_from_config as humanizer_from_config
 from .core.input import InputController
 from .core.logging import setup_logging
 from .core.ocr import OcrEngine
@@ -22,8 +26,10 @@ from .core.state import StateStore
 from .core.uimap import UiMap
 from .core.vision import save_png
 from .core.window import WindowLocator
+from .exec.executor import Executor
 from .modules import build_modules
 from .modules.base import Context
+from .ui.observer import Observer
 
 log = logging.getLogger(__name__)
 
@@ -36,6 +42,7 @@ class Application:
         self.window_cfg = app_cfg.get("window", {})
         self.capture_cfg = app_cfg.get("capture", {})
         self.perf_cfg = app_cfg.get("performance", {})
+        self.engine_cfg = app_cfg.get("engine", {})
         safety_cfg = app_cfg.get("safety", {})
 
         self.window_locator = WindowLocator(
@@ -51,7 +58,7 @@ class Application:
             require_foreground=bool(safety_cfg.get("require_foreground", True)),
             stall_timeout_s=float(safety_cfg.get("stall_timeout_s", 300)),
         )
-        self.humanizer = Humanizer(profile_from_config(self.cfg.human))
+        self.humanizer = Humanizer(humanizer_from_config(self.cfg.human))
         self.input = InputController(
             humanizer=self.humanizer,
             guard=self.safety.ensure_can_act,
@@ -88,6 +95,10 @@ class Application:
             uimap=self.uimap,
         )
         self.modules = build_modules(self.ctx)
+        # `engine = "v2"` 时由新循环接管升本/扩建，旧 `upgrade` 模块不许同时动手
+        self.engine_mode = str(self.engine_cfg.get("mode", "v1")).strip().lower()
+        self.loop: Loop | None = self._build_loop() if self.engine_mode == "v2" else None
+        self._last_fail_save = 0.0
         self._autostart()
 
         bindings = dict(self.cfg.hotkeys.get("global", {}))
@@ -99,10 +110,58 @@ class Application:
         self._running = False
         self._last_activate = 0.0
 
+    # ---------------- 新引擎（v2） ----------------
+    def _build_loop(self) -> Loop:
+        """组装一轮一轮的循环：抓帧、观测、执行、记账。"""
+        observer = Observer(self.uimap, self.ocr)
+        dry_run = bool(self.engine_cfg.get("dry_run", True))
+        if dry_run:
+            log.info("engine=v2，影子模式：只读屏、只记日志，不点任何东西")
+        return Loop(
+            grab=self._grab_frame,
+            observer=observer,
+            executor=Executor(self.input, observer, self.uimap, grab=self._grab_frame),
+            profile=profile_from_config(self.cfg.get("profiles")),
+            journal=JsonlJournal(LOG_DIR / JOURNAL_NAME),
+            dry_run=dry_run,
+            on_failure=self._save_failure,
+        )
+
+    def _grab_frame(self):
+        window = self.window_locator.find()
+        if window is None:
+            return None
+        return self.capturer.grab(window)
+
+    def _save_failure(self, frame, obs, reason: str) -> None:
+        """存失败三件套（帧 + Observation + 原因），带 60 秒冷却，不刷屏。"""
+        now = time.monotonic()
+        if now - self._last_fail_save < 60.0:
+            return
+        self._last_fail_save = now
+        stem = time.strftime("fail_%Y%m%d_%H%M%S")
+        try:
+            save_png(REPORT_DIR / f"{stem}.png", frame.image)
+            payload = {
+                "reason": reason,
+                "page": obs.page,
+                "modal": obs.modal,
+                "blank": obs.blank,
+                "score": obs.score,
+                "texts": obs.texts,
+                "notes": obs.notes,
+            }
+            (REPORT_DIR / f"{stem}.obs.json").write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+        except Exception as exc:
+            log.warning("失败存证失败：%s", exc)
+
     # ---------------- 自动启动 ----------------
     def _autostart(self) -> None:
         """按配置把模块直接开起来（不用每次按 F6）。"""
-        for section in ("upgrade", "minescan"):
+        sections = ("minescan",) if self.loop is not None else ("upgrade", "minescan")
+        for section in sections:
             cfg = self.cfg.get(section).get("module", {})
             module = self.modules.get(section)
             if module is not None and cfg.get("enabled"):
@@ -165,6 +224,11 @@ class Application:
             self._running = False
             return
         if action == "upgrade":
+            if self.loop is not None:
+                # v2 下旧模块不启动，热键也就不能把它叫起来：两套引擎同时点鼠标
+                # 会当场破坏"一轮只出一个动作"
+                log.info("engine=v2：升本由新引擎做，F6 不再启动旧模块")
+                return
             self.modules["upgrade"].toggle()
             return
         if action == "minescan":
@@ -207,10 +271,18 @@ class Application:
         if self.safety.stopped:
             flags.append("已停止")
         lines = [head + ("  [" + " ".join(flags) + "]" if flags else "")]
+        if self.loop is not None:
+            mode = "影子" if self.loop.dry_run else "执行"
+            step = self.loop.last_step
+            recent = f"{step.goal}「{step.reason}」" if step is not None else "等第一帧"
+            lines.append(f"新引擎({mode}): {recent} 下次 {self.loop.wait_s():.0f}s")
         for module in self.modules.values():
-            if module.enabled or module.id == "upgrade":
+            if module.enabled or (module.id == "upgrade" and self.loop is None):
                 lines.append(module.status())
-        lines.append("F6 升本  F7 扫描  F8 暂停  F9 停止  F10 HUD  F11 截图")
+        tail = "F7 扫描  F8 暂停  F9 停止  F10 HUD  F11 截图"
+        if self.loop is None:
+            tail = "F6 升本  " + tail
+        lines.append(tail)
         return lines
 
     def run(self) -> int:
@@ -237,6 +309,8 @@ class Application:
                 window = self.window_locator.find()
                 self.input.bind(window)
                 self._maybe_activate(window)
+                if self.loop is not None and not self.safety.stopped:
+                    self._tick_loop()
                 for module in self.modules.values():
                     if not module.enabled:
                         continue
@@ -257,6 +331,20 @@ class Application:
         finally:
             self._shutdown()
             lock.release()
+
+    def _tick_loop(self) -> None:
+        """新引擎跑一轮。任何异常只记日志：主循环不允许因为一轮出错就退出。"""
+        if self.loop is None or not self.loop.due():
+            return
+        if self.safety.paused:
+            return
+        try:
+            self.loop.tick()
+        except ActionBlocked as exc:
+            log.debug("动作被拦下: %s", exc)
+        except Exception:
+            log.exception("新引擎这一轮出错，继续下一轮")
+            self.loop.next_at = time.monotonic() + 5.0
 
     def _shutdown(self) -> None:
         log.info("正在退出…")

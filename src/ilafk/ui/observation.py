@@ -45,6 +45,8 @@ PAGE_NAMES: dict[str, str] = {slug: name for name, slug in PAGE_IDS.items()}
 MODAL_EXPAND = "expand"
 MODAL_ACCEL = "accel"
 MODAL_ONEKEY = "onekey"
+# 详情页上方弹出白底提示（「资源不足」这类）：升级没点成功，得先关掉再退出去
+MODAL_NO_RES = "no_resource"
 
 
 def page_id(name: str | None) -> str:

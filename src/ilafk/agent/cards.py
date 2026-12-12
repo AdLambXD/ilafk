@@ -187,6 +187,11 @@ def _known_names(order: Sequence[Target], must: Sequence[MustBuild]) -> tuple[st
     return tuple(names)
 
 
+def target_for(profile: Profile, name: str) -> Target | None:
+    """这栋楼在路线图里的那一条（取 `enhance` 等设置用）；名单外返回 None。"""
+    return _find_target(profile.order, name)
+
+
 def _find_target(order: Sequence[Target], name: str) -> Target | None:
     """这栋必升建筑在路线图里的那一条（拿来取 enhance 与判断有无冲突）。"""
     resolved = resolve_name(name, [target.name for target in order])

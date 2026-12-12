@@ -38,10 +38,16 @@ def test_accel_dialog_closes_never_confirms() -> None:
 
 
 def test_onekey_panel_closes() -> None:
-    action = recover_action(Observation(page=PAGE_BASE_BUILD, modal=MODAL_ONEKEY))
-    assert action is not None
-    assert action.page == PAGE_ONEKEY_PANEL
-    assert action.target == "btn_panel_close"
+    """面板盖在基地建设页上：X 必须按「当前页」去找，否则执行器的页面闸门会拦下。"""
+    on_build = recover_action(Observation(page=PAGE_BASE_BUILD, modal=MODAL_ONEKEY))
+    on_panel = recover_action(Observation(page=PAGE_ONEKEY_PANEL, modal=MODAL_ONEKEY))
+
+    assert on_build is not None
+    assert on_build.page == PAGE_BASE_BUILD
+    assert on_build.target == "btn_panel_close"
+    assert on_panel is not None
+    assert on_panel.page == PAGE_ONEKEY_PANEL
+    assert on_panel.target == "btn_panel_close"
 
 
 def test_blank_frame_only_waits() -> None:

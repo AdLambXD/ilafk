@@ -42,3 +42,10 @@ allow_escape = false
 [[safety.forbidden]]
 name = "基地扩建-加速"
 box = [0.5450, 0.7080, 0.5680, 0.7360]
+
+[engine]
+# v1 = 旧实现（modules/upgrade.py + expand.py，边跑边点、靠固定 sleep）
+# v2 = 新实现（观测 -> 决策 -> 一步动作 -> 验证），默认先影子跑
+mode = "v2"
+# true = 只读屏、只写 journal.jsonl，一次都不点（第一次跑新引擎必须先是 true）
+dry_run = true

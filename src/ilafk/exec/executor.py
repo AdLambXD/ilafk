@@ -105,6 +105,11 @@ class Executor:
                 self.sleep(seconds)
         elif action.kind == KIND_KEY:
             self.controller.press(action.target)
+        elif action.kind == KIND_CLICK and action.point is not None:
+            # 点列表里的一张卡片：坐标来自当前帧的读数（卡片会滚动），
+            # 但页面照样在前面核对过了，绝不因为"坐标是算出来的"就放行。
+            x, y = action.point
+            self.controller.click(x, y)
         elif action.kind == KIND_CLICK and action.box is not None:
             # 按归一化坐标盲点（恢复专用）：这是唯一不查元素的路径，
             # 目标框由 `exec/recover.py` 的常量给定，不来自 OCR、不来自猜测。

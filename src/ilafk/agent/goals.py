@@ -58,6 +58,9 @@ class WorldView:
     queue: tuple[int, int] | None = None
     enhance_swept: bool = False
     last_error: str | None = None
+    # 扩建面板不在"该关掉的弹窗"里：它是我们自己打开读条件用的。
+    # 队列满了、又隔够久了，就该去看一眼（看也不点，除非条件齐）。
+    expand_due: bool = False
 
 
 @dataclass(frozen=True)
@@ -81,6 +84,8 @@ def pick_goal(world: WorldView) -> Goal:
         return _goal(GOAL_MUST_BUILD, "扩建条件里的必升建筑还没到位")
     if world.expand_ready:
         return _goal(GOAL_EXPAND_BASE, "扩建条件已满足，可以扩")
+    if world.expand_due:
+        return _goal(GOAL_EXPAND_BASE, "队列满了，隔够久了，去看一眼扩建面板")
     if world.enhance_available:
         return _goal(GOAL_ENHANCE, "详情页还有可点的强化")
     if world.queue is None:
@@ -89,6 +94,8 @@ def pick_goal(world: WorldView) -> Goal:
     if used < total:
         return _goal(GOAL_FILL_QUEUE, f"队列还有空位 {used}/{total}")
     if not world.enhance_swept:
+        # tier 6 目前是空操作：只标记"本轮已巡检"，不逐栋点强化（未实现）。
+        # 没有这一层，队列满时 `idle_wait` 和 `error_backoff` 永远轮不到。
         return _goal(GOAL_ENHANCE_SWEEP, "队列刚满，本次还没巡检强化")
     if world.last_error:
         return _goal(GOAL_ERROR_BACKOFF, f"上一轮失败：{world.last_error}")

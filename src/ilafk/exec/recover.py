@@ -18,6 +18,7 @@ from __future__ import annotations
 from ..ui.observation import (
     MODAL_ACCEL,
     MODAL_EXPAND,
+    MODAL_NO_RES,
     MODAL_ONEKEY,
     PAGE_BASE_BUILD,
     PAGE_BASE_MAIN,
@@ -51,7 +52,15 @@ def recover_action(obs: Observation) -> Action | None:
         # 「动员令加速」是误开的：只点 X，永远不点确认
         return click(PAGE_BUILDING_DETAIL, "btn_accel_close")
     if obs.modal == MODAL_ONEKEY:
-        return click(PAGE_ONEKEY_PANEL, "btn_panel_close")
+        # 面板盖在基地建设页上：`page` 仍是 base_build，X 必须从那一页找得到，
+        # 否则执行器的页面闸门会拦下这个动作，面板永远关不掉（活着但卡死）。
+        page = PAGE_ONEKEY_PANEL if obs.page == PAGE_ONEKEY_PANEL else PAGE_BASE_BUILD
+        return click(page, "btn_panel_close")
+    if obs.modal == MODAL_NO_RES:
+        # 「资源不足」这类白底提示：先按右上角收起关掉它。
+        # 没有模板图，关不关得掉只能靠真机验证；关不掉时下一步会再来一次，
+        # 主循环的"同一个动作没进展"保险丝会把它变成退避，而不是狂点。
+        return click(PAGE_BUILDING_DETAIL, "back_to_cards")
 
     if obs.blank:
         return wait(BLANK_WAIT_S)

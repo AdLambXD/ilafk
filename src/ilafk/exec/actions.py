@@ -61,6 +61,14 @@ class Action:
         raw = self.payload.get("box")
         return tuple(float(v) for v in raw) if raw else None
 
+    @property
+    def point(self) -> tuple[int, int] | None:
+        """像素坐标（只在点列表卡片时有：坐标来自当前这一帧的读数）。"""
+        x, y = self.payload.get("x"), self.payload.get("y")
+        if x is None or y is None:
+            return None
+        return int(x), int(y)
+
 
 def click(page: str, target: str) -> Action:
     return Action(kind=KIND_CLICK, target=target, page=page)
@@ -86,6 +94,20 @@ def click_box(box: tuple[float, float, float, float]) -> Action:
         page=PAGE_UNKNOWN,
         payload={"box": tuple(float(v) for v in box)},
         allow_unknown_page=True,
+    )
+
+
+def click_at(page: str, x: int, y: int) -> Action:
+    """在指定页面上点一个**像素坐标**（屏幕坐标，不是归一化）。
+
+    只给"列表里的卡片"用：卡片位置随建筑多少、滚动而变，`ui.toml` 里是一个区域
+    不是一颗按钮，坐标只能来自当前这一帧的读数。页面照样核对，绝不放行。
+    """
+    return Action(
+        kind=KIND_CLICK,
+        target="",
+        page=page,
+        payload={"x": int(x), "y": int(y)},
     )
 
 
