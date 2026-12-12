@@ -99,6 +99,29 @@ def test_modal_wins_over_page_recovery() -> None:
     assert action.target == "btn_accel_close"
 
 
+def test_accel_close_follows_the_page_it_was_read_on() -> None:
+    """加速弹窗盖住详情页时整帧会被认成「基地建设」，X 必须从那一页找得到。
+
+    2026-12-12 真机：弹窗打开时 `building_detail` 的锚点被盖住、页面掉到 0.333，
+    而「基地建设」标题漏到 0.769 被认下。若 X 只登记在详情页，执行器的页面闸门
+    会永远拦下这一步 —— 弹窗关不掉，就是"活着但卡死"。
+    """
+    action = recover_action(Observation(page=PAGE_BASE_BUILD, modal=MODAL_ACCEL))
+    assert action is not None
+    assert action.target == "btn_accel_close"
+    assert action.page == PAGE_BASE_BUILD
+
+    action = recover_action(Observation(page=PAGE_BUILDING_DETAIL, modal=MODAL_ACCEL))
+    assert action is not None
+    assert action.page == PAGE_BUILDING_DETAIL
+
+    # 页面掉到基地主界面也一样：X 在那一页也登记了
+    action = recover_action(Observation(page=PAGE_BASE_MAIN, modal=MODAL_ACCEL))
+    assert action is not None
+    assert action.page == PAGE_BASE_MAIN
+    assert action.target == "btn_accel_close"
+
+
 def test_recovery_never_targets_paid_entries() -> None:
     """所有恢复动作的目标名里都不许出现加速/确认类入口。"""
     pages = [

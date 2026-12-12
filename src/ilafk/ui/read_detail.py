@@ -13,9 +13,11 @@
 灰按钮（点不动）正好落在退路上 → `enabled=False`，而不是"看不出来"。
 
 模板匹配（`uimap.match_element`）只判"在不在"，给出的 `ButtonState.enabled`
-保持 `None`：在不在说明不了能不能点。`ui.toml` 里暂时没有模板图的按钮
-（`back_to_cards`、勾选框、面板 X、加速弹窗的两颗）匹配分恒为 0，`present`
-就是 `False`；补上模板图之后无需改这里的代码。
+保持 `None`：在不在说明不了能不能点。`ui.toml` 里没有模板图的按钮匹配分为 0，
+`present` 就是 `False`（`warn_absent` 时会 note 一句"没有模板图"）。2026-12-12 已补：
+`back_to_cards`、面板 X、加速弹窗的 X 与确认（`back_to_cards`/面板 X 在别的页面
+也有同一个 X，只是代码只在元素所属页面上找它）。还缺 `chk_base_first`
+（一键升级面板的勾选框）的模板。
 """
 
 from __future__ import annotations

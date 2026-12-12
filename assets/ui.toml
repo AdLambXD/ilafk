@@ -69,8 +69,9 @@ box = [
     0.5312,
     0.975,
 ]
+template = "cal_基地主界面_btn_base_build"
 to = "基地建设"
-note = "点它进建设页"
+note = "点它进建设页（和 anchor_base_tab 同一个框：一个是判页面的锚点，一个是判在不在的按钮）"
 
 [[pages."基地主界面".elements]]
 name = "btn_back_map"
@@ -81,8 +82,22 @@ box = [
     0.063672,
     0.974375,
 ]
+template = "cal_基地主界面_btn_back_map"
 to = "星图"
 note = "左下「返回地图」"
+
+[[pages."基地主界面".elements]]
+name = "btn_accel_close"
+type = "button"
+box = [
+    0.968,
+    0.32,
+    0.992,
+    0.352,
+]
+template = "cal_建筑详情_btn_accel_close"
+note = "加速弹窗的 X：弹窗盖住锚点时这一帧也可能被认成基地主界面，X 得从这页找得到"
+optional = true
 
 [[pages."基地主界面".elements]]
 name = "timer_expand"
@@ -180,7 +195,9 @@ box = [
     0.982031,
     0.060625,
 ]
+template = "cal_基地建设_back"
 to = "基地主界面"
+note = "右上角 X：关掉建设面板回基地主界面。面板开着时会盖住它（实测掉到 0.00~0.67）"
 
 [[pages."基地建设".elements]]
 name = "base_level"
@@ -291,8 +308,22 @@ box = [
     0.759,
     0.2781,
 ]
+template = "cal_基地建设_btn_panel_close"
 to = "基地建设"
 note = "「一键升级面板」右上 X：面板盖在这一页上（page 仍是 base_build），X 必须在开发这页找得到"
+optional = true
+
+[[pages."基地建设".elements]]
+name = "btn_accel_close"
+type = "button"
+box = [
+    0.968,
+    0.32,
+    0.992,
+    0.352,
+]
+template = "cal_建筑详情_btn_accel_close"
+note = "加速弹窗的 X 也要从这一页找得到：真机上弹窗盖住详情页时页面会被认成基地建设（实测 0.769）"
 optional = true
 
 [[pages."基地建设".elements]]
@@ -409,6 +440,7 @@ box = [
     0.982,
     0.0644,
 ]
+template = "cal_建筑详情_back_to_cards"
 to = "基地建设"
 note = "右上收起：回建筑列表"
 
@@ -459,7 +491,8 @@ box = [
     0.992,
     0.352,
 ]
-note = "加速弹窗右上角 X（只关，绝不点「确认」）"
+template = "cal_建筑详情_btn_accel_close"
+note = "加速弹窗右上角 X（只关，绝不点「确认」）。实测弹窗打开 1.000 / 其它 ≤0.35"
 optional = true
 
 [[pages."建筑详情".elements]]
@@ -471,7 +504,8 @@ box = [
     0.611,
     0.658,
 ]
-note = "「动员令加速」弹窗底部橙色确认（只给必升建筑用）"
+template = "cal_建筑详情_btn_accel_confirm"
+note = "「动员令加速」弹窗底部橙色确认（只给必升建筑用）。实测弹窗打开 1.000 / 其它 ≤0.40"
 optional = true
 
 [[pages."一键升级面板".elements]]
@@ -519,5 +553,6 @@ box = [
     0.759,
     0.2781,
 ]
+template = "cal_基地建设_btn_panel_close"
 to = "基地建设"
-note = "面板右上 X"
+note = "面板右上 X（和「基地建设」页那份同图：面板盖在哪页，就要能从哪页找到它）"

@@ -70,7 +70,7 @@ def _find(page: PageMap | None, name: str, out: Observation) -> Element | None:
 
 
 def _match_min(element: Element) -> float:
-    """元素自带 threshold 优先（目前 `Element` 还没有这个字段）。"""
+    """元素自带 threshold 优先（`ui.toml` 里 `threshold = ...`），否则用全局值。"""
     value = getattr(element, "threshold", None)
     try:
         return float(value) if value is not None else MATCH_MIN

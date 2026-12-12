@@ -43,14 +43,23 @@ BLANK_WAIT_S = 3.0
 # 这些页面点左下角「基地」都能回到基地主界面。
 _SAME_CORNER = (PAGE_STAR_MAP, PAGE_RECOVER, PAGE_UNKNOWN)
 
+# 「动员令加速」弹窗会盖住页面锚点，底下的页面可能被认成这几个之一
+# （2026-12-12 真机实测：详情页被认成 base_build，0.769）。
+# X 在这三页的 `ui.toml` 里都登记了同一坐标，按当前读数选页，执行器的页面闸门才放行。
+_ACCEL_PAGES = (PAGE_BASE_MAIN, PAGE_BASE_BUILD, PAGE_BUILDING_DETAIL)
+
 
 def recover_action(obs: Observation) -> Action | None:
     """当前画面需要恢复吗？需要就返回这一步动作，不需要返回 None。"""
     if obs.modal == MODAL_EXPAND:
         return click(PAGE_BASE_BUILD, "expand_modal_close")
     if obs.modal == MODAL_ACCEL:
-        # 「动员令加速」是误开的：只点 X，永远不点确认
-        return click(PAGE_BUILDING_DETAIL, "btn_accel_close")
+        # 「动员令加速」是误开的：只点 X，永远不点确认。
+        # 弹窗盖住详情页右侧时，页面锚点会被挡住、整帧被认成别的页（真机实测 0.769 认成
+        # 基地建设），所以 X 在 `_ACCEL_PAGES` 里都登记了，按读数选页；否则执行器的页面闸门
+        # 会拦下这一步，弹窗永远关不掉（活着但卡死）。
+        page = obs.page if obs.page in _ACCEL_PAGES else PAGE_BUILDING_DETAIL
+        return click(page, "btn_accel_close")
     if obs.modal == MODAL_ONEKEY:
         # 面板盖在基地建设页上：`page` 仍是 base_build，X 必须从那一页找得到，
         # 否则执行器的页面闸门会拦下这个动作，面板永远关不掉（活着但卡死）。
@@ -58,8 +67,8 @@ def recover_action(obs: Observation) -> Action | None:
         return click(page, "btn_panel_close")
     if obs.modal == MODAL_NO_RES:
         # 「资源不足」这类白底提示：先按右上角收起关掉它。
-        # 没有模板图，关不关得掉只能靠真机验证；关不掉时下一步会再来一次，
-        # 主循环的"同一个动作没进展"保险丝会把它变成退避，而不是狂点。
+        # 2034 帧实测这块白底亮度 134.4、普通详情页 43.0，认出得稳；关不关得掉只能靠真机验证：
+        # 关不掉时下一步会再来一次，主循环的"同一个动作没进展"保险丝会把它变成退避，而不是狂点。
         return click(PAGE_BUILDING_DETAIL, "back_to_cards")
 
     if obs.blank:
