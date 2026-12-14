@@ -336,6 +336,30 @@ def test_profile_from_config_with_broken_config_means_click_nothing() -> None:
     assert profile_from_config({"active": "没有这个方案", "profiles": {}}).order == ()
 
 
+def test_profile_from_config_reads_priority_level() -> None:
+    """手写的 priority_level / must_level 进 `Target`；没写或 0 = 没有要求。"""
+    data = {
+        "active": "速本",
+        "profiles": {
+            "速本": {
+                "build_order": [
+                    {"name": "通用港口4", "target_level": 4, "must_level": 4},
+                    {"name": "仓库扩展", "target_level": 4, "priority_level": 4},
+                    {"name": "仓库扩展2", "target_level": 4, "must_level": 0, "priority_level": 0},
+                    {"name": "仓库", "target_level": 3},
+                ]
+            }
+        },
+    }
+
+    prof = profile_from_config(data)
+
+    assert prof.order[0].must_level == 4 and prof.order[0].priority_level is None
+    assert prof.order[1].priority_level == 4 and prof.order[1].must_level is None
+    assert prof.order[2].must_level is None and prof.order[2].priority_level is None
+    assert prof.order[3].must_level is None and prof.order[3].priority_level is None
+
+
 # ---------------------------------------------------------------- 长期记忆：队列读数
 # 进程重启后不该再跑一趟基地主界面才知道队列几格。存的是墙上时间，重启放了
 # 半小时就自然过期（宁可重读，也不拿半小时前的空位去点卡片）。

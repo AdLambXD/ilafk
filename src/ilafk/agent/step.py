@@ -35,6 +35,10 @@ class Step:
     expand_attempt: bool | None = None
     expand_clicked: bool | None = None
     expand_checked: bool = False
+    # 刚点完升级，还留给下一轮几轮时间去等按钮变成「加速」（0 = 不再等）
+    accel_after: int | None = None
+    # 加速弹窗是我们自己开的：下一轮点「确认」
+    accel_pending: bool | None = None
     error: str | None = None
     # 队列刚被我们改过（点了升级）：回到基地主界面重读之前不许再选卡
     dirty_queue: bool = False

@@ -89,6 +89,12 @@ class WorldState:
     # 本轮打开扩建面板走到哪一步了：False = 还没拖徽章，True = 拖完了、下一步点数字区
     expand_clicked: bool = False
 
+    # 刚点完升级，按钮马上会变成「加速」：还剩几轮等它变（0 = 不在这个过程里）。
+    # 等的过程绝不点第二次「升级」，只等按钮翻个字。
+    accel_after: int = 0
+    # 「动员令加速」弹窗是我们自己点开的：下一轮点「确认」；否则（误开的）只点 X
+    accel_pending: bool = False
+
     def copy(self, **changes: Any) -> WorldState:
         return replace(self, **changes)
 

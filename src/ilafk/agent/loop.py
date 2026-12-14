@@ -30,7 +30,7 @@ from typing import Any
 from ..core.state import StateStore
 from ..exec.executor import Executor
 from ..ui.observation import Observation
-from .cards import MustBuild, Profile
+from .cards import AccelPolicy, MustBuild, Profile
 from .engine import Step, WorldState, apply_step, merge, next_step
 from .state import QUEUE_TTL_S
 
@@ -87,6 +87,7 @@ class Loop:
         action_gap_s: float = ACTION_GAP_S,
         store: StateStore | None = None,
         initial: WorldState | None = None,
+        accel: AccelPolicy | None = None,
     ) -> None:
         self.grab = grab
         self.observer = observer
@@ -98,6 +99,8 @@ class Loop:
         self.dry_run = dry_run
         self.on_failure = on_failure
         self.action_gap_s = action_gap_s
+        # 动员令加速的策略（`config/app.toml` 的 `[engine.accelerate]`）
+        self.accel = accel or AccelPolicy()
         # 长期记忆：只存"重启后仍然有用"的少数事实（队列读数）。
         # `None` = 不落盘（单测/影子试跑），行为与以前完全一样。
         self.store = store
@@ -133,13 +136,16 @@ class Loop:
         self.state = merge(self.state, obs, now=now)
         self._persist_queue(before, now)
         self._persist_must(before)
-        step = next_step(self.state, self.profile, now=now, rng=self.rng)
+        step = next_step(self.state, self.profile, now=now, rng=self.rng, accel=self.accel)
 
         result = None
         if step.action is not None and not self.dry_run:
             result = self.executor.run(step.action, step.expect, obs)
             if not result.ok:
                 step = replace(step, error=step.error or f"动作未生效：{result.reason}")
+                if step.accel_pending:
+                    # 加速弹窗没开出来：别把下一轮误开的弹窗当成自己点的那个去确认
+                    step = replace(step, accel_pending=False, accel_after=0)
         elif step.action is not None:
             log.info("影子模式：本来要做 %s（%s）", step.action.target or step.action.kind, step.reason)
 

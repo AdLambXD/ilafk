@@ -100,6 +100,19 @@ note = "加速弹窗的 X：弹窗盖住锚点时这一帧也可能被认成基�
 optional = true
 
 [[pages."基地主界面".elements]]
+name = "btn_accel_confirm"
+type = "button"
+box = [
+    0.552,
+    0.609,
+    0.611,
+    0.658,
+]
+template = "cal_建筑详情_btn_accel_confirm"
+note = "加速弹窗的「确认」：同一块弹窗可能盖在基地主界面上（页面认成 base_main 时也要点得到）"
+optional = true
+
+[[pages."基地主界面".elements]]
 name = "timer_expand"
 type = "timer"
 box = [
@@ -338,6 +351,19 @@ note = "加速弹窗的 X 也要从这一页找得到：真机上弹窗盖住详
 optional = true
 
 [[pages."基地建设".elements]]
+name = "btn_accel_confirm"
+type = "button"
+box = [
+    0.552,
+    0.609,
+    0.611,
+    0.658,
+]
+template = "cal_建筑详情_btn_accel_confirm"
+note = "加速弹窗的「确认」也要从这一页找得到（同一块弹窗可能盖在建设页上，实测 1.000）"
+optional = true
+
+[[pages."基地建设".elements]]
 name = "expand_conditions"
 type = "list"
 box = [
@@ -390,8 +416,10 @@ box = [
 ]
 template = "anchor_detail_info"
 note = "左侧面板右上「i」按钮"
-# 实测：卡片打开时 0.95~1.00，没打开时最高 0.66（别的页面凑巧像）。0.80 是那条空隙的中点。
-threshold = 0.80
+# 实测：卡片打开时 0.95~1.00（真机再次打开时降到 0.78：面板背后的场景更亮，
+# 半透明背景影响了「i」图标），没打开时最高 0.66（别的页面凑巧像），本次实测 0.00。
+# 0.72 仍在两者之间，留了余量。
+threshold = 0.72
 
 [[pages."建筑详情".elements]]
 name = "text_level"

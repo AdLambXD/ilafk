@@ -154,6 +154,13 @@ def _presence(uimap, image, element: Element, out: Observation) -> ButtonState:
     return ButtonState(present=present, enabled=None, box=element.box)
 
 
+def _presence_quiet(uimap, image, element: Element, out: Observation) -> ButtonState:
+    """同上，但"不在"时不记 note：加速弹窗平时就是不开的，别每帧刷一条。"""
+    score = _score(uimap, image, element, out)
+    present = score is not None and score >= _match_min(element)
+    return ButtonState(present=present, enabled=None, box=element.box)
+
+
 # ---------------------------------------------------------------- 基地主界面
 
 
@@ -177,6 +184,11 @@ def read_base_main(uimap, frame, ocr) -> Observation:
         element = _find(page, name, out)
         if element is not None:
             out.buttons[name] = _presence(uimap, image, element, out)
+    # 「动员令加速」弹窗盖在这一页上时，X 和「确认」都得找得到（点不点由 agent 定）
+    for name in ("btn_accel_close", "btn_accel_confirm"):
+        element = _find(page, name, out)
+        if element is not None:
+            out.buttons[name] = _presence_quiet(uimap, image, element, out)
     return out
 
 
@@ -248,6 +260,11 @@ def read_base_build(uimap, frame, ocr) -> Observation:
     element = _find(page, "back", out)
     if element is not None:
         out.buttons["back"] = _presence(uimap, image, element, out)
+    # 「动员令加速」弹窗盖在这一页上时，X 和「确认」都得找得到（点不点由 agent 定）
+    for name in ("btn_accel_close", "btn_accel_confirm"):
+        element = _find(page, name, out)
+        if element is not None:
+            out.buttons[name] = _presence_quiet(uimap, image, element, out)
 
     # 5) 条件红字 + 条件清单
     _read_cond_warn(uimap, image, frame, ocr, page, out)

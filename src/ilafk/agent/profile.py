@@ -30,12 +30,19 @@ def profile_from_config(data: dict[str, Any] | None, name: str | None = None) ->
         if not target_name:
             continue
         level = int(item.get("target_level", 0) or 0)
+        # 必升要到的等级（扩建要求）：没到之前按 tier 0 排，到了之后回到这条
+        # 自己的 mode/target_level；不写 = 没有必升要求。
+        must = int(item.get("must_level", 0) or 0)
+        # 自己想优先到的等级：没到之前按 tier 1 排；不写 = 没有优先要求。
+        priority = int(item.get("priority_level", 0) or 0)
         targets.append(
             Target(
                 name=target_name,
                 target_level=level if level > 0 else None,
                 mode=str(item.get("mode") or MODE_NORMAL).strip().lower(),
                 enhance=bool(item.get("enhance", True)),
+                priority_level=priority if priority > 0 else None,
+                must_level=must if must > 0 else None,
             )
         )
     return Profile(order=tuple(targets), allow_unknown=bool(entry.get("allow_unknown", False)))

@@ -337,3 +337,157 @@ def test_must_build_older_than_two_days_is_dropped():
     )
 
     assert decision is None
+
+# ---------------------------------------------------------------- priority_level（手写必升）
+
+
+# ---------------------------------------------------------------- priority_level / must_level
+
+
+def test_priority_level_is_the_priority_tier():
+    """priority_level 是「优先档」：比 normal 先，但压不过扩建必升（tier 0）。"""
+    decision = select_card(
+        _profile(
+            Target("仓库", 3),
+            Target("通用港口4", 4, priority_level=4),
+        ),
+        [Card("仓库", 1, 3), Card("通用港口4", 3, 4)],
+    )
+
+    assert decision is not None
+    assert decision.card.name == "通用港口4"
+    assert decision.tier == 1
+    assert decision.target_level == 4
+    assert "优先" in decision.reason
+
+
+def test_priority_level_shares_the_tier_with_priority_mode():
+    """和 mode="priority" 同档：按 build_order 先后，不额外插队。"""
+    decision = select_card(
+        _profile(
+            Target("晶体合成工厂", 5, mode="priority"),
+            Target("通用港口4", 4, priority_level=4),
+        ),
+        [Card("晶体合成工厂", 1, 5), Card("通用港口4", 3, 4)],
+    )
+
+    assert decision is not None
+    assert decision.card.name == "晶体合成工厂"
+    assert decision.tier == 1
+
+
+def test_must_level_goes_before_priority_and_normal():
+    """must_level 是必升：排在 priority 与 normal 之前，tier 0。"""
+    decision = select_card(
+        _profile(
+            Target("晶体合成工厂", 5, mode="priority"),
+            Target("仓库", 3),
+            Target("通用港口4", 4, must_level=4),
+        ),
+        [Card("晶体合成工厂", 1, 5), Card("仓库", 1, 3), Card("通用港口4", 3, 4)],
+    )
+
+    assert decision is not None
+    assert decision.card.name == "通用港口4"
+    assert decision.tier == 0
+    assert decision.target_level == 4
+    assert "必升" in decision.reason
+
+
+def test_must_level_overrides_never():
+    """必升压过黑名单：扩建卡住会挡住后面所有建筑，和面板必升同一规矩。"""
+    decision = select_card(
+        _profile(Target("通用港口4", 4, mode="never", must_level=4)),
+        [Card("通用港口4", 3, 4)],
+    )
+
+    assert decision is not None
+    assert decision.tier == 0
+
+
+def test_priority_level_does_not_override_never():
+    """优先不是必升：配成 never 的楼，priority_level 也不越过去点。"""
+    decision = select_card(
+        _profile(Target("某某活动建筑", 5, mode="never", priority_level=5)),
+        [Card("某某活动建筑", 1, 5)],
+    )
+
+    assert decision is None
+
+
+def test_must_level_then_priority_level():
+    """两个都写：先按 must_level 升到必升等级，之后接着按 priority_level 升。"""
+    prof = _profile(Target("仓库扩展", 6, must_level=4, priority_level=5))
+
+    first = select_card(prof, [Card("仓库扩展", 2, 6)])
+    second = select_card(prof, [Card("仓库扩展", 4, 6)])
+
+    assert first is not None and first.tier == 0 and first.target_level == 4
+    assert second is not None and second.tier == 1 and second.target_level == 5
+
+
+def test_must_level_stops_at_its_level():
+    """到了 must_level、target_level 也是这个数：不再点。"""
+    decision = select_card(
+        _profile(Target("通用港口4", 4, must_level=4)),
+        [Card("通用港口4", 4, 4)],
+    )
+
+    assert decision is None
+
+
+def test_must_level_skips_when_upgrading():
+    """正在升级（卡片上有倒计时）就跳过，别点进去白跑。"""
+    decision = select_card(
+        _profile(Target("通用港口4", 4, must_level=4)),
+        [Card("通用港口4", 3, 4, remaining_s=120)],
+    )
+
+    assert decision is None
+
+
+def test_priority_level_stops_at_its_level():
+    """到了 priority_level 就回到自己的位置：target_level 也是 4，所以不再点。"""
+    decision = select_card(
+        _profile(Target("通用港口4", 4, priority_level=4)),
+        [Card("通用港口4", 4, 4)],
+    )
+
+    assert decision is None
+
+
+def test_after_priority_level_default_rules_apply():
+    """到了 priority_level 之后按默认规则继续：target_level 更高就接着升（tier 2）。"""
+    decision = select_card(
+        _profile(Target("仓库扩展", 6, priority_level=4)),
+        [Card("仓库扩展", 4, 6)],
+    )
+
+    assert decision is not None
+    assert decision.tier == 2
+    assert decision.target_level == 6
+
+
+def test_priority_level_skips_when_upgrading():
+    """正在升级（卡片上有倒计时）就跳过，别点进去白跑。"""
+    decision = select_card(
+        _profile(Target("通用港口4", 4, priority_level=4)),
+        [Card("通用港口4", 3, 4, remaining_s=120)],
+    )
+
+    assert decision is None
+
+
+def test_panel_must_still_fills_the_gap():
+    """配置里漏写的建筑：扩建面板读到的必升照样兜底选它。"""
+    decision = select_card(
+        _profile(Target("仓库", 3)),
+        [Card("仓库", 1, 3), Card("高级仓库扩展", 1, 5)],
+        must_build=(MustBuild("高级仓库扩展", required=4),),
+    )
+
+    assert decision is not None
+    assert decision.card.name == "高级仓库扩展"
+    assert decision.tier == 0
+    assert decision.target_level == 4
+    assert "必升" in decision.reason

@@ -23,13 +23,15 @@ from typing import Any
 from ..exec.actions import Expect, click, click_at, drag
 from ..exec.recover import recover_action
 from ..ui.observation import (
+    MODAL_ACCEL,
     MODAL_EXPAND,
+    MODAL_NO_RES,
     PAGE_BASE_BUILD,
     PAGE_BASE_MAIN,
     PAGE_BUILDING_DETAIL,
 )
-from .cards import Card, Profile, select_card
-from .detail import detail_step, read_level
+from .cards import AccelPolicy, Card, Profile, select_card
+from .detail import SKIP_COOLDOWN_S, detail_step, read_level
 from .goals import GOAL_RECOVER_UNKNOWN, GOAL_SETTLE_PANEL, Goal, pick_goal
 from .state import (
     EXPAND_RECHECK_S,
@@ -65,18 +67,48 @@ _GOAL_SETTLE = GOAL_SETTLE_PANEL
 
 
 def next_step(
-    state: WorldState, profile: Profile, *, now: float, rng: random.Random | None = None
+    state: WorldState,
+    profile: Profile,
+    *,
+    now: float,
+    rng: random.Random | None = None,
+    accel: AccelPolicy | None = None,
 ) -> Step:
     """算这一步。永不抛异常：状态不全就退避，不猜。"""
+    accel = accel or AccelPolicy()
     goal = pick_goal(world_view(state, now))
     if state.obs is None:
         return Step(goal=goal.name, reason="还没有观测过", wait_s=1.0)
+    # 动员令加速弹窗是我们自己点开的：点「确认」把这次加速做完。
+    # 不是我们开的（误点/残留）就交给 `_settle` 只点 X。
+    if state.modal == MODAL_ACCEL and state.accel_pending:
+        return _confirm_accel(state, goal, now)
     # 详情页上能做的只有详情页的事（强化/升级/退出），
     # 不管优先级表算出来的是哪个目标，都不许在详情页点卡片背后的东西。
     if state.page == PAGE_BUILDING_DETAIL and goal.name not in (_GOAL_RECOVER, _GOAL_SETTLE):
-        return detail_step(state, profile, goal, now)
+        return detail_step(state, profile, goal, now, accel)
     handler = _HANDLERS.get(goal.name, _idle)
     return handler(state, profile, goal, now, rng)
+
+
+def _confirm_accel(state: WorldState, goal: Goal, now: float) -> Step:
+    """点弹窗底部的「确认」，把这次动员令加速做完。
+
+    用完之后必须回基地重读队列：加速会把正在升级的楼直接做完，队列格子变了。
+    """
+    name = state.visit.card.name if state.visit is not None else "?"
+    return Step(
+        goal=goal.name,
+        action=click(state.page or PAGE_BUILDING_DETAIL, "btn_accel_confirm"),
+        # 弹窗关掉 = 确认成功；关不掉（动员令不够）下一轮只点 X，不再点确认
+        expect=Expect(gone="btn_accel_confirm", timeout_s=8.0),
+        reason=f"确认用动员令加速「{name}」",
+        accel_pending=False,
+        accel_after=0,
+        clear_visit=True,
+        dirty_queue=True,
+        cooldown=(name, now + BUILD_COOLDOWN_S),
+    )
 
 
 # ---------------------------------------------------------------- 各类目标
@@ -91,15 +123,20 @@ def _recover(state: WorldState, profile: Profile, goal: Goal, now: float, rng) -
 
 
 def _settle(state: WorldState, profile: Profile, goal: Goal, now: float, rng) -> Step:
-    """关浮层。注意「动员令加速」只点 X，永远不点确认（recover 已保证）。"""
+    """关浮层。别人开的「动员令加速」只点 X —— 我们自己的那个在 `next_step` 里确认。"""
     action = recover_action(state.obs)
     if action is None:
         return Step(goal=goal.name, reason="浮层已经没了", wait_s=1.0)
     clears_expand = state.modal == MODAL_EXPAND and state.expand_attempt
+    # 「资源不足」弹窗：这栋楼刚刚证明升不动，关掉之后必须冷却它，
+    # 否则下一轮又选中同一张卡，一秒来回切页面。
+    blocked_card = state.modal == MODAL_NO_RES and state.visit is not None
     return Step(
         goal=goal.name,
         action=action,
         reason=f"先关掉「{state.modal}」再决策",
+        clear_visit=True if blocked_card else None,
+        cooldown=(state.visit.card.name, now + SKIP_COOLDOWN_S) if blocked_card else None,
         expand_attempt=False if clears_expand else None,
     )
 
@@ -208,14 +245,14 @@ def _fill(state: WorldState, profile: Profile, goal: Goal, now: float, rng) -> S
         return Step(
             goal=goal.name,
             action=click(PAGE_BASE_BUILD, "back"),
-            expect=Expect(page=PAGE_BASE_MAIN, timeout_s=5.0),
+            expect=Expect(page=PAGE_BASE_MAIN, timeout_s=8.0),
             reason="队列读数不可信（过期或刚建过），先回基地主界面重读",
         )
     if queue[0] >= queue[1]:
         return Step(
             goal=goal.name,
             action=click(PAGE_BASE_BUILD, "back"),
-            expect=Expect(page=PAGE_BASE_MAIN, timeout_s=5.0),
+            expect=Expect(page=PAGE_BASE_MAIN, timeout_s=8.0),
             reason=f"队列已满 {queue[0]}/{queue[1]}，回基地主界面待机",
         )
 
@@ -232,7 +269,9 @@ def _fill(state: WorldState, profile: Profile, goal: Goal, now: float, rng) -> S
     return Step(
         goal=goal.name,
         action=click_at(PAGE_BASE_BUILD, decision.card.cx, decision.card.cy),
-        expect=Expect(page=PAGE_BUILDING_DETAIL),
+        # 真机上点卡片到详情面板画出来偶尔要 7~10 秒（游戏卡顿时更久），
+        # 6 秒会白记一次失败，下一轮才看到面板。放到 12 秒。
+        expect=Expect(page=PAGE_BUILDING_DETAIL, timeout_s=12.0),
         reason=decision.reason,
         visit=decision,
         enhance_clicks=0,
@@ -273,7 +312,7 @@ def _idle(state: WorldState, profile: Profile, goal: Goal, now: float, rng) -> S
         return Step(
             goal=goal.name,
             action=click(PAGE_BASE_BUILD, "back"),
-            expect=Expect(page=PAGE_BASE_MAIN, timeout_s=5.0),
+            expect=Expect(page=PAGE_BASE_MAIN, timeout_s=8.0),
             reason="队列满、无事可做，回基地主界面待机",
         )
     if state.page != PAGE_BASE_MAIN:
@@ -322,6 +361,10 @@ def apply_step(state: WorldState, step: Step, *, now: float) -> WorldState:
         changes["expand_attempt"] = step.expand_attempt
     if step.expand_clicked is not None:
         changes["expand_clicked"] = step.expand_clicked
+    if step.accel_after is not None:
+        changes["accel_after"] = step.accel_after
+    if step.accel_pending is not None:
+        changes["accel_pending"] = step.accel_pending
     if step.expand_checked:
         changes["expand_checked_at"] = now
     if step.dirty_queue:

@@ -7,6 +7,7 @@ import logging
 import queue
 import time
 
+from .agent.cards import AccelPolicy
 from .agent.loop import JOURNAL_NAME, JsonlJournal, Loop
 from .agent.profile import profile_from_config
 from .core import win32
@@ -117,6 +118,11 @@ class Application:
         dry_run = bool(self.engine_cfg.get("dry_run", True))
         if dry_run:
             log.info("engine=v2，影子模式：只读屏、只记日志，不点任何东西")
+        accel_cfg = self.engine_cfg.get("accelerate") or {}
+        accel = AccelPolicy(
+            enabled=bool(accel_cfg.get("enabled", True)),
+            must_only=bool(accel_cfg.get("must_only", True)),
+        )
         return Loop(
             grab=self._grab_frame,
             observer=observer,
@@ -127,6 +133,7 @@ class Application:
             on_failure=self._save_failure,
             # 队列读数的长期记忆：重启后不用先跑回基地主界面重读（120 秒内有效）
             store=self.state,
+            accel=accel,
         )
 
     def _grab_frame(self):

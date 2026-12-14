@@ -1,7 +1,18 @@
 # 升级路线图：按用户给的全建筑表（等级 1 → 10）铺开。
 # 规则：列表越靠前越先升；target_level = 该建筑的等级上限，到了就不再点。
 # 3 本时只有 1~3 级的建筑可见，4 级以上的条目先留着，扩建后自然出现。
-# 扩建面板给的「必升建筑」永远排在这份清单前面（由代码自动前置，不写死在这里）。
+#
+# 两个可选字段，都由人手写：
+#
+#   must_level = N      扩建必升要到的等级，排在最前面（tier 0）
+#   priority_level = N  自己想优先到的等级，排在普通之前（tier 1，和 mode="priority" 同档）
+#
+#   { name = "通用港口4", target_level = 4, must_level = 4 },
+#   { name = "金属炼化工厂", target_level = 5, priority_level = 5 },
+#
+# 到了对应等级之后，这一条就回到它自己的 mode 与 target_level，按默认规则继续。
+# 两个都不写 = 普通条目。扩建面板读到的条件仍然兜底：配置漏写、或面板要求的
+# 等级更高时，照样按必升排最前面。
 
 active = "速本"
 
@@ -14,75 +25,75 @@ allow_unknown = false
 build_order = [
     # ---- 等级 1 ----
     { name = "外交管理中心", target_level = 1 },
-    { name = "仓库", target_level = 3 },
+    { name = "仓库", target_level = 3, must_level = 3 },
     { name = "小型居住区", target_level = 2 },
     { name = "工程船坞设备", target_level = 5 },
     { name = "空间站商贸中心", target_level = 1 },
 
     # ---- 等级 2 ----
-    { name = "贸易管理中心", target_level = 1 },
-    { name = "通用港口2", target_level = 4 },
+    { name = "贸易管理中心", target_level = 1 , must_level = 1 },
+    { name = "通用港口2", target_level = 4 , must_level = 4 },
     { name = "维护设备", target_level = 3 },
-    { name = "综合工厂", target_level = 3 },
+    { name = "综合工厂", target_level = 3 , must_level = 1 , priority_level=3 },
     { name = "驱逐舰船坞设备", target_level = 5 },
 
     # ---- 等级 3 ----
     { name = "舰队通讯中心", target_level = 1 },   # 满级 5，但只升到 1 级（用户指定，省资源）
     { name = "增援指挥中心", target_level = 1 },
-    { name = "通用港口3", target_level = 4 },
-    { name = "金属炼化工厂", target_level = 5, mode = "priority" },   # 必建
-    { name = "晶体合成工厂", target_level = 5, mode = "priority" },   # 必建
-    { name = "主力舰生产线I", target_level = 5 },
-    { name = "居住区", target_level = 3 },          # 必建
+    { name = "通用港口3", target_level = 4 , must_level = 4 },
+    { name = "金属炼化工厂", target_level = 5, mode = "priority" },
+    { name = "晶体合成工厂", target_level = 5, mode = "priority" },
+    { name = "主力舰生产线I", target_level = 5 , must_level =5 },
+    { name = "居住区", target_level = 3 },
 
     # ---- 等级 4 ----
-    { name = "前哨站指挥中心", target_level = 4 },  # 必建
-    { name = "通用港口4", target_level = 4 },
-    { name = "仓库扩展", target_level = 4 },
+    { name = "前哨站指挥中心", target_level = 1 },  # 必建
+    { name = "通用港口4", target_level = 4, must_level = 4 },
+    { name = "仓库扩展",   target_level = 4, must_level = 4 },
     { name = "重水电解工厂", target_level = 5 },
     { name = "中型工程船坞设备", target_level = 5 },
     { name = "居住区扩展", target_level = 4 },
 
     # ---- 等级 5 ----
     { name = "区域防御指挥中心", target_level = 1 },
-    { name = "军事港口I", target_level = 4 },
+    { name = "军事港口I", target_level = 4 , must_level = 4},
     { name = "舰载机平台", target_level = 4 },
     { name = "舰载机生产线", target_level = 5 },
-    { name = "基地近防系统", target_level = 4 },
+    { name = "基地近防系统", target_level = 4 , must_level = 2},
     { name = "高级居住区", target_level = 4 },
 
     # ---- 等级 6 ----
-    { name = "综合采集平台", target_level = 2 },
-    { name = "分舰队指挥中心I", target_level = 2 },
-    { name = "资源港口I", target_level = 3 },
+    { name = "综合采集平台", target_level = 2 , must_level = 1},
+    { name = "分舰队指挥中心I", target_level = 2 , must_level = 1},
+    { name = "资源港口I", target_level = 3 , must_level = 3},
     { name = "高级仓库", target_level = 4 },
     { name = "战备维护综合工厂", target_level = 4 },
-    { name = "主力舰生产线2", target_level = 5 },
+    { name = "主力舰生产线2", target_level = 5 , must_level = 2},
     { name = "巡洋舰船坞设备", target_level = 5 },
 
     # ---- 等级 7 ----
-    { name = "计划统筹中心", target_level = 2 },
+    { name = "计划统筹中心", target_level = 2 , must_level = 1},
     { name = "护航部署指挥中心", target_level = 1 },
-    { name = "军事港口2", target_level = 4 },
-    { name = "资源港口2", target_level = 3 },
-    { name = "超主力舰生产线", target_level = 5 },
+    { name = "军事港口2", target_level = 4 , must_level = 4},
+    { name = "资源港口2", target_level = 3 , must_level = 3},
+    { name = "超主力舰生产线", target_level = 5 , must_level = 1},
     { name = "战列巡洋舰生产设备", target_level = 5 },
 
     # ---- 等级 8 ----
     { name = "平台指挥中心", target_level = 1 },
-    { name = "高级采矿平台研究中心", target_level = 2 },
-    { name = "军事港口3", target_level = 4 },
+    { name = "高级采矿平台研究中心", target_level = 2 , must_level  = 1 },
+    { name = "军事港口3", target_level = 4 , must_level = 4},
     { name = "高级仓库扩展", target_level = 4 },
     { name = "舰载机平台扩展", target_level = 4 },
-    { name = "工程平台生产设备", target_level = 5 },
+    { name = "工程平台生产设备", target_level = 5 , must_level = 1},
     { name = "航空母舰生产设备", target_level = 5 },
 
     # ---- 等级 9 ----
-    { name = "战地指挥中心", target_level = 5 },
+    { name = "战地指挥中心", target_level = 5 , must_level = 5},
     { name = "分舰队指挥中心2", target_level = 2 },
-    { name = "军事港口4", target_level = 5 },
-    { name = "资源港口3", target_level = 3 },
-    { name = "基地防御系统", target_level = 5 },
+    { name = "军事港口4", target_level = 5 , must_level = 4},
+    { name = "资源港口3", target_level = 3 , mode = "priority"},
+    { name = "基地防御系统", target_level = 5 , must_level = 1},
     { name = "高级居住区扩展", target_level = 4 },
 
     # ---- 等级 10 ----

@@ -4,9 +4,15 @@
 不点击、不等待、不读文件、不认识页面长什么样（00-conventions §5）。
 
 优先级（tier 越小越先）：
-    tier 0  扩建面板给的必升，按面板顺序；必升优先，覆盖黑名单与 target_level
-    tier 1  mode = "priority"，按 build_order 顺序
+    tier 0  build_order 里写了 must_level 的必升（先），其次扩建面板读到的必升（保底）
+    tier 1  build_order 里写了 priority_level 的（到等级之前），与 mode = "priority" 同档
     tier 2  mode = "normal"，按 build_order 顺序；名单外建筑排在最后（仅 allow_unknown）
+
+必升有两个来源，都要到"需要的等级"为止：
+  - 配置里写的 `must_level`：你自己写进 build_order 的那条，是主途径；
+  - 扩建面板读到的条件：`MustBuild`，只在配置没写/写得不够时兜底。
+到了 must_level / priority_level 之后，这一条自动回到它自己的 mode 与 target_level，
+也就是照路线图的默认规则继续（target_level 到了就不再点）。
 """
 
 from __future__ import annotations
@@ -72,12 +78,21 @@ class Card:
 
 @dataclass(frozen=True)
 class Target:
-    """路线图里的一条：升到几级、什么优先级、要不要点强化。"""
+    """路线图里的一条：升到几级、什么优先级、要不要点强化。
+
+    `must_level` = 扩建要的等级（必升）：卡片没到这个等级之前，这条按 tier 0
+    排在最前面，哪怕它是 normal/never 也先升它（扩建卡住会挡住后面所有建筑）。
+    `priority_level` = 你自己想优先到的等级：没到之前按 tier 1 排（与
+    `mode = "priority"` 同档），到了之后回到自己的 `mode` 与 `target_level`。
+    两个都不写就是普通条目。
+    """
 
     name: str
     target_level: int | None = None
     mode: str = MODE_NORMAL
     enhance: bool = True
+    priority_level: int | None = None
+    must_level: int | None = None
 
 
 @dataclass(frozen=True)
@@ -100,6 +115,18 @@ class Profile:
 
     order: tuple[Target, ...] = ()
     allow_unknown: bool = False
+
+
+@dataclass(frozen=True)
+class AccelPolicy:
+    """动员令加速的开关（`config/app.toml` 的 `[engine.accelerate]`）。
+
+    `must_only` = 只有必升建筑才许加速。默认开着：动员令是消耗品，
+    普通建筑不值得，必升建筑卡着会挡住扩建。
+    """
+
+    enabled: bool = True
+    must_only: bool = True
 
 
 @dataclass(frozen=True)
@@ -177,18 +204,42 @@ def select_card(
     order, must = tuple(profile.order), tuple(must_build)
     pairs = tuple((card, resolve_name(card.name, _known_names(order, must))) for card in cards)
 
+    # 配置里的必升（must_level）：扩建要的等级，排在最前面
+    for target in order:
+        if target.must_level is None:
+            continue
+        decision = _pick_level(target, target.must_level, pairs, done_keys, cooling, now, 0, "必升")
+        if decision is not None:
+            return decision
+
+    # 扩建面板读到的必升：配置里没写/写得不够时的保底
     for item in must:
         decision = _pick_must(item, pairs, order, done_keys, cooling, now)
         if decision is not None:
             return decision
 
-    for mode, tier in ((MODE_PRIORITY, 1), (MODE_NORMAL, 2)):
-        for target in order:
-            if _mode_of(target) != mode:
-                continue
-            decision = _pick_target(target, pairs, done_keys, cooling, now, tier)
+    # 优先档：配置里的 priority_level（到等级之前）与 mode = "priority" 一起排，
+    # 顺序仍按 build_order；到了 priority_level 就交给这条自己的 mode 决定下一步。
+    for target in order:
+        if _mode_of(target) == MODE_NEVER:
+            continue  # 用户明确说过这栋别点，优先也不越过它
+        if target.priority_level is not None:
+            decision = _pick_level(
+                target, target.priority_level, pairs, done_keys, cooling, now, 1, "优先建筑"
+            )
             if decision is not None:
                 return decision
+        if _mode_of(target) == MODE_PRIORITY:
+            decision = _pick_target(target, pairs, done_keys, cooling, now, 1)
+            if decision is not None:
+                return decision
+
+    for target in order:
+        if _mode_of(target) != MODE_NORMAL:
+            continue
+        decision = _pick_target(target, pairs, done_keys, cooling, now, 2)
+        if decision is not None:
+            return decision
 
     if profile.allow_unknown:
         return _pick_unknown(pairs, done_keys, cooling, now)
@@ -311,24 +362,42 @@ def _pick_target(
     now: float,
     tier: int,
 ) -> Decision | None:
-    """按这条 target 找第一张能点的卡片。"""
+    """按这条 target 自己的 mode 与 target_level 找第一张能点的卡片。"""
     mode = _mode_of(target)
     if mode == MODE_NEVER:
         return None
+    label = "优先级建筑" if mode == MODE_PRIORITY else "普通建筑"
+    return _pick_level(target, target.target_level, pairs, done, cooldown, now, tier, label)
+
+
+def _pick_level(
+    target: Target,
+    level: int | None,
+    pairs: Sequence[tuple[Card, str | None]],
+    done: frozenset[str],
+    cooldown: Mapping[str, float],
+    now: float,
+    tier: int,
+    label: str,
+) -> Decision | None:
+    """按指定等级找第一张能点的卡片（`level=None` = 一直升到满级）。
+
+    必升与普通升级共用这一份判定，只差传进来的等级和写进原因的说法：
+    必升传 `priority_level`，到等级之后普通那一轮会接着按 `target_level` 走。
+    """
     wanted = normal_name(target.name)
     for card, resolved in pairs:
         if resolved is None or normal_name(resolved) != wanted:
             continue
         if _skip_upgrading(card):
             continue
-        want, notes = _want_level(target.target_level, card)
+        want, notes = _want_level(level, card)
         if _reached(card, want):
             continue
-        if _is_done(done, (target.name, card.name), (target.target_level, want)):
+        if _is_done(done, (target.name, card.name), (level, want)):
             continue
         if _cooling(cooldown, (target.name, card.name), now):
             continue
-        label = "优先级建筑" if mode == MODE_PRIORITY else "普通建筑"
         reason = "；".join([f"{label}「{target.name}」→ 目标 {_level_text(want)}", *notes])
         return Decision(card=card, target_level=want, enhance=target.enhance, tier=tier, reason=reason)
     return None

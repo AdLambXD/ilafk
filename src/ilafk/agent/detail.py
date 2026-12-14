@@ -17,9 +17,9 @@ import re
 from typing import TYPE_CHECKING
 
 from ..exec.actions import Expect, click
-from ..ui.observation import PAGE_BASE_BUILD, PAGE_BUILDING_DETAIL, Observation
-from .cards import Decision, Profile, target_for
-from .state import clickable
+from ..ui.observation import MODAL_ACCEL, PAGE_BASE_BUILD, PAGE_BUILDING_DETAIL, Observation
+from .cards import AccelPolicy, Decision, Profile, names_match, target_for
+from .state import clickable, must_for_decision
 from .step import Step
 
 if TYPE_CHECKING:  # 只为类型，运行时不 import：engine 会 import 本模块
@@ -37,6 +37,10 @@ SKIP_COOLDOWN_S = 600.0
 # 升级按钮上允许出现的字。别的（加速/强化/建造中/已满）一律不点。
 _UPGRADE_WORDS = ("升级", "建造")
 _DENY_WORDS = ("加速", "强化", "建造中", "在建造", "已满", "满级")
+
+# 点完升级之后，给按钮几轮时间翻成「加速」（真机上很快，但偶尔卡一下）。
+# 等的过程只等不点：多点的第二次「升级」就是多占一个队列格。
+ACCEL_AFTER_ROUNDS = 3
 
 _LEVEL_RE = re.compile(r"(\d+)")
 
@@ -81,8 +85,15 @@ def cost_sufficient(obs: Observation) -> tuple[bool | None, str]:
     return True, ""
 
 
-def detail_step(state: WorldState, profile: Profile, goal: Goal, now: float) -> Step:
-    """详情页一次一个动作：到顶就退、有强化点强化、否则点升级、都没有就退。"""
+def detail_step(
+    state: WorldState,
+    profile: Profile,
+    goal: Goal,
+    now: float,
+    accel: AccelPolicy | None = None,
+) -> Step:
+    """详情页一次一个动作：到顶就退、有强化点强化、刚升完级就加速、否则点升级。"""
+    accel = accel or AccelPolicy()
     obs = state.obs
     decision = state.visit
     if decision is None:
@@ -90,7 +101,7 @@ def detail_step(state: WorldState, profile: Profile, goal: Goal, now: float) -> 
         return Step(
             goal=goal.name,
             action=click(PAGE_BUILDING_DETAIL, "back_to_cards"),
-            expect=Expect(page=PAGE_BASE_BUILD, timeout_s=5.0),
+            expect=Expect(page=PAGE_BASE_BUILD, timeout_s=8.0),
             reason="详情页没有对应的计划，退回卡片",
         )
 
@@ -110,6 +121,10 @@ def detail_step(state: WorldState, profile: Profile, goal: Goal, now: float) -> 
             now,
             error="强化次数超上限",
         )
+    # 刚点完升级：按钮这时是「加速」，先处理它，别去点第二次升级
+    accel_step = _accel_step(state, profile, obs, decision, goal, now, accel)
+    if accel_step is not None:
+        return accel_step
     if wants_enhance and _enhance_allowed(obs):
         return Step(
             goal=goal.name,
@@ -118,6 +133,68 @@ def detail_step(state: WorldState, profile: Profile, goal: Goal, now: float) -> 
             enhance_clicks=state.enhance_clicks + 1,
         )
     return _upgrade_step(obs, decision, goal, level, now)
+
+
+def _accel_step(
+    state: WorldState,
+    profile: Profile,
+    obs: Observation,
+    decision: Decision,
+    goal: Goal,
+    now: float,
+    policy: AccelPolicy,
+) -> Step | None:
+    """刚点完升级的那几轮：按钮变成「加速」就点它（必升建筑才用动员令）。
+
+    返回 None = 不在加速流程里，交给后面的强化/升级判定。
+    """
+    if not policy.enabled or state.accel_after <= 0:
+        return None
+    button = obs.button("btn_level")
+    label = (button.text or "").strip()
+    if "加速" not in label:
+        if button.present and any(word in label for word in _UPGRADE_WORDS):
+            # 按钮还没翻成「加速」：只等，绝不再点一次「升级」（会多占一格队列）
+            return Step(
+                goal=goal.name,
+                reason="等按钮从「升级」翻成「加速」",
+                wait_s=1.0,
+                accel_after=state.accel_after - 1,
+            )
+        return None
+    if not clickable(obs, "btn_level"):
+        return None
+    if policy.must_only and not _is_must(state, profile, decision.card.name, read_level(obs), now):
+        return None
+    return Step(
+        goal=goal.name,
+        action=click(PAGE_BUILDING_DETAIL, "btn_level"),
+        expect=Expect(modal=MODAL_ACCEL, timeout_s=8.0),
+        reason=f"必升「{decision.card.name}」正在升级，用动员令加速",
+        accel_pending=True,
+        accel_after=0,
+    )
+
+
+def _is_must(
+    state: WorldState, profile: Profile, name: str, level: int | None, now: float
+) -> bool:
+    """这栋楼这一级算不算必升：还要升到 must_level / 扩建要求的等级才算。
+
+    已经到这个等级、只是继续往上升的，不烧动员令（配置里 must_level=1 的建筑
+    到了 1 级之后，后面都是普通升级）。
+    """
+    target = target_for(profile, name)
+    if (
+        target is not None
+        and target.must_level is not None
+        and (level is None or level < target.must_level)
+    ):
+        return True
+    for item in must_for_decision(state, now):
+        if names_match(item.name, name) and (level is None or level < item.required):
+            return True
+    return False
 
 
 def _done_step(obs: Observation, decision: Decision, goal: Goal, level: int | None) -> Step | None:
@@ -154,7 +231,9 @@ def _upgrade_step(
             goal=goal.name,
             action=click(PAGE_BUILDING_DETAIL, "btn_level"),
             reason=f"「{name}」点升级",
-            clear_visit=True,
+            # 不马上退出详情：点完升级，这块按钮会翻成「加速」，
+            # 下一轮按策略决定要不要烧动员令（`accel_after` 那几轮）。
+            accel_after=ACCEL_AFTER_ROUNDS,
             cooldown=(name, now + 30.0),
             dirty_queue=True,
         )

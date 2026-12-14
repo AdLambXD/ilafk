@@ -20,6 +20,7 @@ from _agent_helpers import (
     profile,
     step_of,
 )
+from ilafk.agent.cards import AccelPolicy, Profile, Target
 from ilafk.agent.detail import (
     MAX_ENHANCE_CLICKS,
     SKIP_COOLDOWN_S,
@@ -208,10 +209,16 @@ def test_accel_dialog_only_closes_never_confirms() -> None:
 def test_no_resource_dialog_is_closed_not_confirmed() -> None:
     from ilafk.ui.observation import MODAL_NO_RES
 
-    step = step_of(detail(level="等级2", modal=MODAL_NO_RES), profile("通用港口"))
+    obs = detail(level="等级2", modal=MODAL_NO_RES)
+    state = merge(WorldState(visit=decision_for("通用港口")), obs, now=NOW)
+
+    step = next_step(state, profile("通用港口"), now=NOW)
 
     assert step.goal == "settle_panel"
     assert step.action is not None and step.action.target == "back_to_cards"
+    # 刚证明升不动的楼要冷却，否则关掉弹窗又点同一张卡，来回切页面
+    assert step.cooldown == ("通用港口", NOW + SKIP_COOLDOWN_S)
+    assert step.clear_visit is True
 
 
 def test_skipped_card_goes_on_cooldown_so_it_is_not_clicked_again() -> None:
@@ -236,3 +243,80 @@ def test_upgrade_words_are_both_accepted(label: str) -> None:
     step = step_for(obs)
 
     assert step.action is not None and step.action.target == "btn_level"
+
+# ---------------------------------------------------------------- 动员令加速
+# 用户 2026-12-14 定：点完「升级」按钮会变成「加速」，必升建筑直接烧动员令。
+
+
+def must_profile(*names: str, target: int = 5) -> Profile:
+    return Profile(
+        order=tuple(Target(name=name, target_level=target, must_level=5) for name in names)
+    )
+
+
+def after_upgrade(name: str = "通用港口", target: int = 5) -> WorldState:
+    """刚点完「升级」、还留在详情页的状态（`accel_after` 那几轮）。"""
+    return WorldState(visit=decision_for(name, target=target), accel_after=3)
+
+
+def test_must_building_is_accelerated_after_upgrade() -> None:
+    obs = detail(level="等级2", btn_enhance=off(), btn_level=on("加速"))
+    state = merge(after_upgrade(), obs, now=NOW)
+
+    step = next_step(state, must_profile("通用港口"), now=NOW)
+
+    assert step.action is not None and step.action.target == "btn_level"
+    assert step.accel_pending is True and step.accel_after == 0
+    assert step.expect is not None and step.expect.modal == MODAL_ACCEL
+
+
+def test_plain_building_is_not_accelerated() -> None:
+    obs = detail(level="等级2", btn_enhance=off(), btn_level=on("加速"))
+    state = merge(after_upgrade(), obs, now=NOW)
+
+    step = next_step(state, profile("通用港口"), now=NOW)
+
+    assert step.action is not None and step.action.target == "back_to_cards"
+    assert step.cooldown is not None
+
+
+def test_accel_waits_for_the_button_to_flip() -> None:
+    """按钮还没从「升级」翻成「加速」：只等，绝不点第二次升级。"""
+    obs = detail(level="等级2", btn_enhance=off(), btn_level=on("升级"))
+    state = merge(after_upgrade(), obs, now=NOW)
+
+    step = next_step(state, must_profile("通用港口"), now=NOW)
+
+    assert step.action is None and step.wait_s == 1.0
+    assert step.accel_after == 2
+
+
+def test_accel_can_be_disabled_by_config() -> None:
+    obs = detail(level="等级2", btn_enhance=off(), btn_level=on("加速"))
+    state = merge(after_upgrade(), obs, now=NOW)
+
+    step = next_step(
+        state, must_profile("通用港口"), now=NOW, accel=AccelPolicy(enabled=False)
+    )
+
+    assert step.action is not None and step.action.target == "back_to_cards"
+
+
+def test_our_accel_dialog_is_confirmed() -> None:
+    """我们自己点开的加速弹窗：点「确认」，并把队列标记成要重读。"""
+    obs = detail(level="等级2", modal=MODAL_ACCEL)
+    state = merge(WorldState(visit=decision_for("通用港口"), accel_pending=True), obs, now=NOW)
+
+    step = next_step(state, profile("通用港口"), now=NOW)
+
+    assert step.action is not None and step.action.target == "btn_accel_confirm"
+    assert step.accel_pending is False and step.dirty_queue is True
+    assert step.expect is not None and step.expect.gone == "btn_accel_confirm"
+def test_must_level_already_met_is_not_accelerated() -> None:
+    """must_level 已到的普通升级：不烧动员令。"""
+    obs = detail(level="等级5", btn_enhance=off(), btn_level=on("加速"))
+    state = merge(after_upgrade(target=6), obs, now=NOW)
+
+    step = next_step(state, must_profile("通用港口", target=6), now=NOW)
+
+    assert step.action is not None and step.action.target == "back_to_cards"
