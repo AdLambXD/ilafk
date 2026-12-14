@@ -116,6 +116,7 @@ class RealInputWatcher:
 
     def note_real(self, kind: str, detail: str = "") -> None:
         self.last_real_ts = time.monotonic()
+        log.debug("真人输入：%s %s", kind, detail)
         if self._on_event is not None:
             try:
                 self._on_event(kind, detail)
