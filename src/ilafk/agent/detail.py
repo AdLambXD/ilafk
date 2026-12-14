@@ -90,7 +90,7 @@ def detail_step(state: WorldState, profile: Profile, goal: Goal, now: float) -> 
         return Step(
             goal=goal.name,
             action=click(PAGE_BUILDING_DETAIL, "back_to_cards"),
-            expect=Expect(page=PAGE_BASE_BUILD, timeout_s=3.0),
+            expect=Expect(page=PAGE_BASE_BUILD, timeout_s=5.0),
             reason="详情页没有对应的计划，退回卡片",
         )
 

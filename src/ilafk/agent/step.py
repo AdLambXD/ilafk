@@ -33,6 +33,7 @@ class Step:
     enhance_clicks: int | None = None
     cooldown: tuple[str, float] | None = None
     expand_attempt: bool | None = None
+    expand_clicked: bool | None = None
     expand_checked: bool = False
     error: str | None = None
     # 队列刚被我们改过（点了升级）：回到基地主界面重读之前不许再选卡

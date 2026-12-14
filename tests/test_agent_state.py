@@ -88,7 +88,7 @@ def test_queue_is_untrusted_right_after_we_start_a_build() -> None:
 def test_stale_queue_on_build_page_goes_back_instead_of_picking_a_card() -> None:
     """规则 2 的核心：队列不可信时，一张卡片都不许点。"""
     obs = base_build(cards=(card("通用港口", cx=333, cy=777),))
-    state = merge(WorldState(), base_main(queue=(1, 2)), now=NOW).copy(queue_stale=True)
+    state = merge(known_must(), base_main(queue=(1, 2)), now=NOW).copy(queue_stale=True)
 
     step = next_step(merge(state, obs, now=NOW), profile("通用港口"), now=NOW)
 
@@ -99,7 +99,7 @@ def test_stale_queue_on_build_page_goes_back_instead_of_picking_a_card() -> None
 
 def test_expired_queue_on_build_page_also_goes_back() -> None:
     obs = base_build(cards=(card("通用港口", cx=333, cy=777),))
-    state = merge(WorldState(), base_main(queue=(1, 2)), now=NOW)
+    state = merge(known_must(), base_main(queue=(1, 2)), now=NOW)
 
     step = next_step(merge(state, obs, now=NOW), profile("通用港口"), now=NOW + QUEUE_TTL_S + 1)
 
@@ -110,10 +110,27 @@ def test_expired_queue_on_build_page_also_goes_back() -> None:
 def test_full_queue_on_build_page_never_picks_a_card() -> None:
     """队列满在建设页：直接回基地主界面，不选卡、不进详情。"""
     obs = base_build(cards=(card("通用港口", cx=333, cy=777),))
-    state = merge(WorldState(enhance_swept=True, expand_checked_at=NOW), base_main(queue=(2, 2)), now=NOW)
+    state = merge(
+        known_must().copy(enhance_swept=True, expand_checked_at=NOW),
+        base_main(queue=(2, 2)),
+        now=NOW,
+    )
 
     step = next_step(merge(state, obs, now=NOW), profile("通用港口"), now=NOW)
 
     assert step.action is not None
     assert step.action.point is None
     assert step.action.target == "back"
+
+def test_cold_start_on_build_page_reads_conditions_instead_of_bouncing() -> None:
+    """真机试跑的来回跑：基地主界面判定该看面板 → 进建设页 → 队列读数过期 →
+    判定还不该看 → 回基地重读 → 又该看。冷启动站在建设页上就该顺手把条件读了。"""
+    obs = base_build(cards=(card("通用港口", cx=333, cy=777),))
+    state = merge(WorldState(), base_main(queue=(1, 2)), now=NOW)
+    later = NOW + QUEUE_TTL_S + 1
+
+    step = next_step(merge(state, obs, now=later), profile("通用港口"), now=later)
+
+    assert step.goal == "expand_base"
+    assert step.action is not None
+    assert step.action.target == "expand_drag"

@@ -179,7 +179,7 @@ def test_unknown_card_is_never_clicked() -> None:
     """名单外的卡片一律不点（横幅/按钮文字误读成建筑的历史踩点）。"""
     obs = base_build(cards=(card("参与寻宝加速基地升级"),))
 
-    step = step_of(obs, profile("通用港口"))
+    step = step_of(obs, profile("通用港口"), known_must())
 
     assert step.action is not None
     assert step.action.point is None
@@ -201,11 +201,14 @@ def test_star_map_goes_home_from_the_same_corner() -> None:
     assert step.action is not None and step.action.allow_unknown_page is True
 
 
-def test_expand_drags_the_badge_before_submitting() -> None:
-    """徽章要拖起来才变「扩建」：点一下打不开面板（旧实现同样先拖后点）。"""
+def test_expand_drags_the_badge_then_clicks_the_number_area() -> None:
+    """徽章要先拖起来，再点原来那块数字区，面板才开（真机实测：只拖不开）。"""
     prof = profile("通用港口")
 
-    opened = next_step(merge(WorldState(expand_attempt=True), base_build(), now=NOW), prof, now=NOW)
+    drag_step = next_step(merge(WorldState(), base_build(), now=NOW), prof, now=NOW)
+    click_step = next_step(
+        merge(WorldState(expand_attempt=True), base_build(), now=NOW), prof, now=NOW
+    )
     ready = next_step(
         merge(
             WorldState(expand_attempt=True, queue=(2, 2)),
@@ -216,10 +219,28 @@ def test_expand_drags_the_badge_before_submitting() -> None:
         now=NOW,
     )
 
-    assert opened.action is not None and opened.action.kind == "drag"
-    assert opened.action.target == "expand_drag"
+    assert drag_step.action is not None and drag_step.action.kind == "drag"
+    assert drag_step.action.target == "expand_drag"
+    assert click_step.action is not None and click_step.action.kind == "click"
+    assert click_step.action.target == "expand_badge"
     assert ready.action is not None and ready.action.target == "expand_submit"
     assert ready.dirty_queue is True
+
+
+def test_failed_badge_click_counts_a_miss_and_drags_again() -> None:
+    """拖完点了还是没开：记一次失败、消掉"拖过了"，下一轮重新拖一遍。"""
+    prof = profile("通用港口")
+    dragged = merge(WorldState(), base_build(), now=NOW)
+    clicked = apply_step(dragged, next_step(dragged, prof, now=NOW), now=NOW)
+    assert clicked.expand_attempt is True
+
+    after = apply_step(clicked, next_step(clicked, prof, now=NOW), now=NOW)
+    seen = merge(after, base_build(), now=NOW)
+
+    assert seen.expand_misses == 1
+    assert seen.expand_attempt is False
+    step = next_step(seen, prof, now=NOW)
+    assert step.action is not None and step.action.target == "expand_drag"
 
 
 def test_expand_closes_panel_when_conditions_are_not_met() -> None:

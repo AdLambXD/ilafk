@@ -86,6 +86,8 @@ class WorldState:
     expand_attempt: bool = False
     expand_checked_at: float | None = None
     expand_misses: int = 0
+    # 本轮打开扩建面板走到哪一步了：False = 还没拖徽章，True = 拖完了、下一步点数字区
+    expand_clicked: bool = False
 
     def copy(self, **changes: Any) -> WorldState:
         return replace(self, **changes)
@@ -175,8 +177,12 @@ def merge(previous: WorldState, obs: Observation, *, now: float | None = None) -
     # 扩建面板：自己点了但没开，记一次；开着就清零
     if obs.modal == MODAL_EXPAND:
         state.expand_misses = 0
-    elif state.expand_attempt and obs.page == PAGE_BASE_BUILD:
+        state.expand_clicked = False
+    elif state.expand_attempt and state.expand_clicked and obs.page == PAGE_BASE_BUILD:
+        # 拖完徽章、点了数字区还没开：算一次失败，下一轮重新拖一遍
         state.expand_misses = previous.expand_misses + 1
+        state.expand_attempt = False
+        state.expand_clicked = False
 
     # 页面掉出去之后，"正在处理这栋楼"就作废了：回来也未必还是那一栋
     if obs.page not in (PAGE_BUILDING_DETAIL, PAGE_BASE_BUILD):
@@ -257,16 +263,23 @@ def expand_due(state: WorldState, now: float) -> bool:
 
     三种情况都算该去：自己开着、必升清单没有/太旧（冷启动先读一次，否则 tier 0
     永远空着等队列满）、队列满了且隔够久了。
+
+    队列读数只可能在基地主界面刷新，所以别的页面上一旦过期（120 秒）就会变成
+    `None`。真机试跑撞过这个死循环：基地主界面判定"该看面板" → 进建设页 →
+    队列读数过期 → 判定"还没到看面板的时候" → 回基地重读 → 又"该看面板"……
+    因此在建设页上不再拿队列读数当否决条件：面板就在这一页，看一眼就知道该不该扩建。
     """
     if state.expand_attempt:
         return True
     queue = queue_now(state, now)
-    if queue is None:
-        return False
+    if queue is None and state.page != PAGE_BASE_BUILD:
+        return False  # 先回基地主界面重读，别凭旧数据乱走
     if not must_for_decision(state, now):
         # 冷启动 / 清单过期：先去看一次面板。`expand_checked_at` 同时是"别反复开门"
         # 的刹车——读不到条件也不能每轮都去拖一次徽章。
         return state.expand_checked_at is None or now - state.expand_checked_at >= EXPAND_RECHECK_S
+    if queue is None:
+        return False  # 清单已知、队列读数过期：回基地重读，别在建设页瞎逛
     if queue[0] < queue[1]:
         return False
     return state.expand_checked_at is None or now - state.expand_checked_at >= EXPAND_RECHECK_S

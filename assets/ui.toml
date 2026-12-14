@@ -224,6 +224,17 @@ dx = 0
 dy = -600
 
 [[pages."基地建设".elements]]
+name = "expand_badge"
+type = "button"
+box = [
+    0.01,
+    0.81,
+    0.08,
+    0.93,
+]
+note = "拖起来之后的数字区：点这里才真正打开扩建面板（真机实测：只拖不开，拖完再点就开）"
+
+[[pages."基地建设".elements]]
 name = "expand_cost"
 type = "text"
 box = [

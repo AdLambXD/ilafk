@@ -126,17 +126,30 @@ def _expand(state: WorldState, profile: Profile, goal: Goal, now: float, rng) ->
             return Step(
                 goal=goal.name,
                 action=click(PAGE_BASE_BUILD, "back"),
-                reason=f"点了 {state.expand_misses} 次都没打开扩建面板，先回基地",
+                reason=f"试了 {state.expand_misses} 次都没打开扩建面板，先回基地",
                 expand_attempt=False,
+                expand_clicked=False,
                 expand_checked=True,
                 error="扩建面板打不开",
             )
-        # 徽章要**拖**上去才变成「扩建」（旧实现同样先拖后点），点一下没用
+        if not state.expand_attempt:
+            # 第一步：把徽章拖上去（点一下没用，得按住往上拖）
+            return Step(
+                goal=goal.name,
+                action=drag(PAGE_BASE_BUILD, "expand_drag"),
+                reason="拖起扩建徽章",
+                expand_attempt=True,
+                expand_clicked=False,
+            )
+        # 第二步：徽章拖起来以后，点原来那块数字区才真的开面板
+        # （真机实测：只拖不开，拖完再点就开）
         return Step(
             goal=goal.name,
-            action=drag(PAGE_BASE_BUILD, "expand_drag"),
-            reason="拖起扩建徽章，打开面板读条件",
+            action=click(PAGE_BASE_BUILD, "expand_badge"),
+            expect=Expect(modal=MODAL_EXPAND, timeout_s=6.0),
+            reason="点徽章上的数字区，打开扩建面板",
             expand_attempt=True,
+            expand_clicked=True,
         )
 
     if expand_ready(state):
@@ -195,14 +208,14 @@ def _fill(state: WorldState, profile: Profile, goal: Goal, now: float, rng) -> S
         return Step(
             goal=goal.name,
             action=click(PAGE_BASE_BUILD, "back"),
-            expect=Expect(page=PAGE_BASE_MAIN, timeout_s=3.0),
+            expect=Expect(page=PAGE_BASE_MAIN, timeout_s=5.0),
             reason="队列读数不可信（过期或刚建过），先回基地主界面重读",
         )
     if queue[0] >= queue[1]:
         return Step(
             goal=goal.name,
             action=click(PAGE_BASE_BUILD, "back"),
-            expect=Expect(page=PAGE_BASE_MAIN, timeout_s=3.0),
+            expect=Expect(page=PAGE_BASE_MAIN, timeout_s=5.0),
             reason=f"队列已满 {queue[0]}/{queue[1]}，回基地主界面待机",
         )
 
@@ -260,7 +273,7 @@ def _idle(state: WorldState, profile: Profile, goal: Goal, now: float, rng) -> S
         return Step(
             goal=goal.name,
             action=click(PAGE_BASE_BUILD, "back"),
-            expect=Expect(page=PAGE_BASE_MAIN, timeout_s=3.0),
+            expect=Expect(page=PAGE_BASE_MAIN, timeout_s=5.0),
             reason="队列满、无事可做，回基地主界面待机",
         )
     if state.page != PAGE_BASE_MAIN:
@@ -307,6 +320,8 @@ def apply_step(state: WorldState, step: Step, *, now: float) -> WorldState:
         changes["cooldown"] = cooldown
     if step.expand_attempt is not None:
         changes["expand_attempt"] = step.expand_attempt
+    if step.expand_clicked is not None:
+        changes["expand_clicked"] = step.expand_clicked
     if step.expand_checked:
         changes["expand_checked_at"] = now
     if step.dirty_queue:
