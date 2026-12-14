@@ -41,6 +41,14 @@ class RealInputWatcher:
     # 动作结束时续的尾巴
     SELF_INJECT_TAIL_S = 0.35
     POLL_S = 0.008
+    # 兜底判据（见 _note_idle_reset）：系统空闲时间"被重置"= 有新输入。
+    # 相邻两次重置至少隔这么久才算两次事件——同一个事件会被相邻好几轮轮询读到
+    # （POLL_S 比任何判定窗都密），间隔不到一个动作的就并成一次。
+    REPEAT_MIN_GAP_S = 0.20
+    # 重置事件只在这个窗口里累计：窗口内凑够 2 次才说明有人在持续输入
+    REPEAT_WINDOW_S = 1.5
+    # idle 比上一轮少了至少这么多毫秒才算"被重置"（正常情况下只会随轮询间隔变大）
+    IDLE_RESET_MIN_DROP_MS = POLL_S * 1000.0
     # 最近记住几个"我命令光标去过的点"
     COMMAND_POS_KEEP = 8
     # 落在命令坐标 ±这么多像素内，算自己造成的
@@ -58,6 +66,8 @@ class RealInputWatcher:
         0x14, 0x2D, 0x2E, 0x24, 0x23, 0x21, 0x22,  # caps ins del home end pgup pgdn
         0x25, 0x26, 0x27, 0x28,                # arrows
         *range(0x70, 0x7C),                    # F1-F12
+        *range(0x60, 0x6A),                    # 小键盘 0-9（NUMPAD0..9）
+        0x6A, 0x6B, 0x6D, 0x6F,                # 小键盘 * + - /（0x6C/0x6E 是分隔符和小数点）
     ]
     MOUSE_VKS = ((win32.VK_LBUTTON, "left"), (win32.VK_RBUTTON, "right"), (win32.VK_MBUTTON, "middle"))
 
@@ -79,6 +89,10 @@ class RealInputWatcher:
         self._command_buttons: dict[str, float] = {}
         # 上一帧是否已经是"离开命令坐标 + 明显位移"
         self._prev_excursion = False
+        # 上一轮读到的系统空闲时间（毫秒；None = 还没读）
+        self._prev_idle: int | None = None
+        # 兜底判据认定过的"空闲时间被重置"的时刻（只留 REPEAT_WINDOW_S 内的）
+        self._idle_resets: deque[float] = deque()
 
     # ---------------- 生命周期 ----------------
     def start(self) -> None:
@@ -154,6 +168,9 @@ class RealInputWatcher:
         self._prev_keys = {vk: win32.key_pressed(vk) for vk in self.KEY_VKS}
         self._prev_buttons = {vk: win32.key_pressed(vk) for vk, _ in self.MOUSE_VKS}
         self._last_pos = win32.cursor_pos()
+        # 空闲时间也取个基线：重启监视线程时不能拿旧值当"上一轮"
+        self._prev_idle = win32.idle_ms()
+        self._idle_resets.clear()
 
     def _poll(self) -> None:
         now = time.monotonic()
@@ -204,11 +221,46 @@ class RealInputWatcher:
                 self.note_real("key-down", str(vk))
             self._prev_keys[vk] = down
 
-        # 4) 兜底：系统空闲时间突然归零，说明有输入（可能是上面没覆盖的键）
-        if not injected and not moved:
-            idle = win32.idle_ms()
-            if 0 <= idle < self.POLL_S * 1000 * 1.5:
-                self.note_real("activity", "")
+        # 4) 兜底：系统空闲时间被"重置"= 有新输入（可能是上面没覆盖的东西：滚轮没有
+        #    虚拟键，NumLock 关着的小键盘键也不在 GetAsyncKeyState 的常规键码里）。
+        #
+        #    判据不能是"idle 很小"：POLL_S=8ms 比任何判定窗都密，一个事件之后的几轮
+        #    轮询都会读到"idle 很小"，所以"连续两次轮询都很小"这种窄化根本挡不住；
+        #    而游戏自己产生的输入事件（发完 MOVE_ABSOLUTE 之后的回中/吸附等）同样会
+        #    把系统空闲时间归零，于是没人动也报"检测到真人操作，让行"（实测 16:25:47
+        #    那一次就是这么来的）。
+        #
+        #    改成看"重置"而不是"小"：idle 从上一轮明显倒退，才是刚刚发生了新事件。
+        #    单次事件不算（游戏也会零星制造事件），只有 REPEAT_WINDOW_S 内出现了至少
+        #    两次、且相邻两次相隔 >= REPEAT_MIN_GAP_S 的重置，才说明有人在持续输入
+        #    （滚轮一格一格滚、小键盘连按）。相隔太近的两次是同一事件被相邻几轮轮询
+        #    重复读到，并成一次。
+        #
+        #    注入尾巴里、光标刚被我们命令过、或者光标正在动（那是第 1 条的活儿，
+        #    而且游戏回中光标同样会重置 idle）时一概不算。
+        idle = win32.idle_ms()
+        if idle >= 0:
+            prev_idle = self._prev_idle
+            self._prev_idle = idle
+            if (
+                prev_idle is not None
+                and idle <= prev_idle - self.IDLE_RESET_MIN_DROP_MS
+                and not injected
+                and not moved
+                and not ours
+            ):
+                self._note_idle_reset(now)
+
+    def _note_idle_reset(self, now: float) -> None:
+        """兜底判据：记一次"空闲时间被重置"，窗口内够频率就认定真人在持续输入。"""
+        if self._idle_resets and now - self._idle_resets[-1] < self.REPEAT_MIN_GAP_S:
+            # 同一个事件被相邻几轮轮询读到：不重复计数，也不往后推时间戳
+            return
+        while self._idle_resets and now - self._idle_resets[0] > self.REPEAT_WINDOW_S:
+            self._idle_resets.popleft()
+        self._idle_resets.append(now)
+        if len(self._idle_resets) >= 2:
+            self.note_real("activity", f"idle-reset x{len(self._idle_resets)}")
 
     @staticmethod
     def _live(store: dict, now: float) -> frozenset:

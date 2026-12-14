@@ -210,3 +210,105 @@ def test_command_positions_are_capped(monkeypatch):
     # 最旧的已经挤掉，最新的还在
     assert (49, 49) in watcher._command_positions
     assert (0, 0) not in watcher._command_positions
+
+
+# ---------------- 兜底：系统空闲时间被重置 ----------------
+# 真机踩点：16:25:47 没人操作也报「检测到真人操作，让行」。原因是旧兜底拿
+# "idle 读数很小"当判据，而游戏自己产生输入事件（回中光标）同样会把 idle 归零；
+# POLL_S=8ms 比 12ms 判定窗还密，一个事件会被连着好几轮读到，所以"连续两次都很小"
+# 也挡不住。
+#
+# 新判据看"重置"：idle 比上一轮明显倒退才算新事件，且要在一个窗口里出现两次
+# （相隔 >= REPEAT_MIN_GAP_S）才认人。这两种方向都必须测：漏报会把真人当成自己，
+# 误报会让机器人一晚上都在"让行"。
+
+
+class _Clock:
+    """可控的单调时钟：只给 `safety.time.monotonic` 用。"""
+
+    def __init__(self, start: float = 100.0) -> None:
+        self.now = start
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+
+
+def _patch_idle_sequence(monkeypatch, seq):
+    """`idle_ms` 按顺序吐；序列用完后停在最后一个值（真机上它会一直变大）。"""
+    state = {"i": 0}
+
+    def _idle() -> int:
+        index = min(state["i"], len(seq) - 1)
+        state["i"] = index + 1
+        return seq[index]
+
+    monkeypatch.setattr(win32, "idle_ms", _idle)
+
+
+def _drive(monkeypatch, seq, *, step_s, polls, inject=None, command_pos=None):
+    """驱动 `_poll`：固定光标、可控时钟、按序列喂 idle。返回 watcher。"""
+    from ilafk.core import safety as safety_mod
+
+    watcher = RealInputWatcher()
+    clock = _Clock()
+    monkeypatch.setattr(safety_mod, "time", clock)
+    monkeypatch.setattr(win32, "cursor_pos", lambda: (500, 500))
+    monkeypatch.setattr(win32, "key_pressed", lambda vk: False)
+    _patch_idle_sequence(monkeypatch, seq)
+    watcher._last_pos = (500, 500)
+    if inject is not None:
+        watcher.note_inject(grace_s=inject, pos=command_pos or (500, 500))
+    for _ in range(polls):
+        watcher._poll()
+        clock.advance(step_s)
+    return watcher
+
+
+def test_single_idle_reset_is_not_real(monkeypatch):
+    """单个输入事件（idle 只归零一次）：游戏自己也会制造，不能算真人。"""
+    watcher = _drive(monkeypatch, [30, 2, 10, 18, 26, 34], step_s=0.008, polls=6)
+    assert watcher.real_recent(700) is False
+
+
+def test_sustained_idle_resets_are_real(monkeypatch):
+    """持续输入（滚轮一格一格、小键盘连按）：窗口内两次重置且隔够开 → 让行。"""
+    watcher = _drive(monkeypatch, [30, 2, 30, 2, 30, 2], step_s=0.25, polls=6)
+    assert watcher.real_recent(700) is True
+
+
+def test_two_resets_too_close_are_one_event(monkeypatch):
+    """相邻两轮读到同一个事件（只隔 0.05 秒）：并成一次，不能算真人。"""
+    watcher = _drive(monkeypatch, [30, 2, 30, 2], step_s=0.05, polls=4)
+    assert watcher.real_recent(700) is False
+
+
+def test_idle_reset_at_command_position_is_not_real(monkeypatch):
+    """光标刚被我们命令过：那个归零是游戏在响应我们自己的动作。"""
+    watcher = _drive(
+        monkeypatch,
+        [30, 2, 30, 2, 30, 2],
+        step_s=0.25,
+        polls=6,
+        inject=0.0,
+        command_pos=(500, 500),
+    )
+    assert watcher.real_recent(700) is False
+
+
+def test_idle_reset_inside_inject_window_is_not_real(monkeypatch):
+    """注入尾巴里不管读到什么归零都不算真人（真人按键另有边沿判定）。"""
+    from ilafk.core import safety as safety_mod
+
+    watcher = _drive(monkeypatch, [30, 2, 30, 2, 30, 2], step_s=0.25, polls=6, inject=10.0)
+    assert safety_mod.RealInputWatcher is RealInputWatcher  # 同一个类，只是 readability
+    assert watcher.real_recent(700) is False
+
+
+def test_numpad_keys_are_watched():
+    """删掉"idle 很小"的宽窗后，小键盘要能被键盘边沿看到，不能变成聋子。"""
+    watched = set(RealInputWatcher.KEY_VKS)
+    for vk in (0x60, 0x61, 0x69, 0x6B, 0x6D, 0x6F):
+        assert vk in watched
