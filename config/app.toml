@@ -47,6 +47,6 @@ box = [0.5450, 0.7080, 0.5680, 0.7360]
 # v1 = 旧实现（modules/upgrade.py + expand.py，边跑边点、靠固定 sleep）
 # v2 = 新实现（观测 -> 决策 -> 一步动作 -> 验证），默认先影子跑
 mode = "v2"
-# true = 只读屏、只写 journal.jsonl，一次都不点（第一次跑新引擎必须先是 true）
-# 2026-12-12 真机试跑已做完，改回 true；要再跑真机时临时改 false。
-dry_run = true
+# true = 只读屏、只写 journal.jsonl，一次都不点；false = 真点（会操作游戏）
+# 2026-12-14 用户要求关闭影子模式：现在会真的点。改回 true 即可恢复只读。
+dry_run = false
