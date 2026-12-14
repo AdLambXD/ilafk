@@ -9,7 +9,7 @@ import random
 
 import pytest
 
-from _agent_helpers import NOW, base_build, base_main, card, profile, step_of
+from _agent_helpers import NOW, base_build, base_main, card, known_must, profile, step_of
 from ilafk.agent.engine import (
     BACKOFF_MIN_S,
     EXPAND_MAX_MISSES,
@@ -106,9 +106,32 @@ def test_expand_due_after_queue_full_and_interval() -> None:
 
 
 def test_expand_not_due_when_a_slot_is_free() -> None:
-    state = merge(WorldState(), base_main(queue=(0, 2)), now=NOW)
+    """必升清单已经读过、队列还有空位：这一轮该填队列，不是又去看扩建面板。"""
+    state = merge(known_must(), base_main(queue=(0, 2)), now=NOW)
 
     assert next_step(state, profile("通用港口"), now=NOW).goal == "fill_queue"
+
+
+def test_cold_start_reads_expand_panel_before_filling_queue() -> None:
+    """冷启动：必升清单从没读到过，队列可信但还没读面板 → 先去看一次。
+
+    否则 tier 0 永远空着，只能等队列满；真机上队列很难满，等于这条规则不生效。
+    """
+    state = merge(WorldState(), base_main(queue=(0, 2)), now=NOW)
+
+    step = next_step(state, profile("通用港口"), now=NOW)
+
+    assert step.goal == "expand_base"
+    assert step.action is not None and step.action.target == "btn_base_build"
+
+
+def test_cold_start_probe_does_not_loop() -> None:
+    """读过一次还是没读到条件：按 `EXPAND_RECHECK_S` 隔一小时再看，不许每轮都去拖徽章。"""
+    state = merge(WorldState(expand_checked_at=NOW), base_main(queue=(0, 2)), now=NOW)
+
+    assert next_step(state, profile("通用港口"), now=NOW).goal == "fill_queue"
+    later = merge(WorldState(expand_checked_at=NOW), base_main(queue=(0, 2)), now=NOW + EXPAND_RECHECK_S + 1)
+    assert next_step(later, profile("通用港口"), now=NOW + EXPAND_RECHECK_S + 1).goal == "expand_base"
 
 
 def test_enhance_sweep_runs_once_then_idle_becomes_reachable() -> None:
@@ -139,7 +162,7 @@ def test_base_main_goes_to_build_page() -> None:
 
 def test_card_click_uses_pixel_coordinates_and_page_gate() -> None:
     # 队列先在基地主界面读到空位，才允许去建设页点卡片
-    state = merge(WorldState(), base_main(queue=(1, 2)), now=NOW)
+    state = merge(known_must(), base_main(queue=(1, 2)), now=NOW)
     state = merge(state, base_build(cards=(card("通用港口", cx=333, cy=777),)), now=NOW)
 
     step = next_step(state, profile("通用港口"), now=NOW)
@@ -266,7 +289,7 @@ def test_queue_unreadable_twice_waits_then_backs_off() -> None:
 
 
 def test_apply_step_records_the_picked_card_as_the_visit() -> None:
-    state = merge(WorldState(), base_main(queue=(1, 2)), now=NOW)
+    state = merge(known_must(), base_main(queue=(1, 2)), now=NOW)
     state = merge(state, base_build(cards=(card("通用港口"),)), now=NOW)
     step = next_step(state, profile("通用港口"), now=NOW)
 
@@ -305,3 +328,42 @@ def _off():
     from ilafk.ui.observation import ButtonState
 
     return ButtonState(present=False, enabled=False)
+
+
+def test_fill_queue_skips_card_that_is_upgrading() -> None:
+    """整链路：卡片行读到的倒计时（CardRow → Card）必须真的影响选卡结果。
+
+    只改数据结构、忘了 `engine._as_card` 透传，这条会失败——真机上那才是
+    "测试全绿、功能没接上"的地方。
+    """
+    from ilafk.core.uimap import CardRow
+
+    state = merge(known_must(), base_main(queue=(1, 2)), now=NOW)
+    obs = base_build(
+        cards=(
+            CardRow(name="通用港口4", cx=980, cy=1280, cur=2, total=4, remaining_s=3599),
+            CardRow(name="仓库扩展", cx=1600, cy=1365, cur=2, total=4),
+        )
+    )
+
+    step = step_of(obs, profile("通用港口4", "仓库扩展"), state)
+
+    assert step.goal == "fill_queue"
+    assert step.action is not None
+    assert step.action.point == (1600, 1365)
+
+
+def test_fill_queue_goes_back_when_every_card_is_upgrading() -> None:
+    """全在升级：回基地主界面待机，一张都不点。"""
+    from ilafk.core.uimap import CardRow
+
+    state = merge(known_must(), base_main(queue=(1, 2)), now=NOW)
+    obs = base_build(
+        cards=(CardRow(name="通用港口4", cx=980, cy=1280, cur=2, total=4, remaining_s=3599),)
+    )
+
+    step = step_of(obs, profile("通用港口4"), state)
+
+    assert step.action is not None
+    assert step.action.target == "back"
+    assert step.action.point is None

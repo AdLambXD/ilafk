@@ -27,10 +27,12 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from ..core.state import StateStore
 from ..exec.executor import Executor
 from ..ui.observation import Observation
-from .cards import Profile
+from .cards import MustBuild, Profile
 from .engine import Step, WorldState, apply_step, merge, next_step
+from .state import QUEUE_TTL_S
 
 log = logging.getLogger(__name__)
 
@@ -83,6 +85,8 @@ class Loop:
         dry_run: bool = False,
         on_failure: FailureHook | None = None,
         action_gap_s: float = ACTION_GAP_S,
+        store: StateStore | None = None,
+        initial: WorldState | None = None,
     ) -> None:
         self.grab = grab
         self.observer = observer
@@ -94,8 +98,13 @@ class Loop:
         self.dry_run = dry_run
         self.on_failure = on_failure
         self.action_gap_s = action_gap_s
+        # 长期记忆：只存"重启后仍然有用"的少数事实（队列读数）。
+        # `None` = 不落盘（单测/影子试跑），行为与以前完全一样。
+        self.store = store
 
-        self.state = WorldState()
+        self.state = initial or WorldState()
+        self._restore_queue()
+        self._restore_must()
         self.next_at = 0.0
         self.rounds = 0
         self.failures = 0
@@ -120,7 +129,10 @@ class Loop:
             return None
 
         obs = self.observer.observe(frame)
+        before = self.state
         self.state = merge(self.state, obs, now=now)
+        self._persist_queue(before, now)
+        self._persist_must(before)
         step = next_step(self.state, self.profile, now=now, rng=self.rng)
 
         result = None
@@ -149,6 +161,122 @@ class Loop:
         """离下一轮还有多久（HUD 用）。"""
         now = self.clock() if now is None else now
         return max(0.0, self.next_at - now)
+
+    # ---------------- 长期记忆（队列读数） ----------------
+    def _restore_queue(self) -> None:
+        """从 `state.json` 捞回队列读数：重启后不用先跑回基地主界面再读一次。
+
+        存的是墙上时间 `queue_expire_wall`，因为 `time.monotonic` 跨进程没有意义；
+        换算成本进程的单调时钟后，`queue_now()` 的 120 秒 TTL 照旧生效
+        （重启放了半小时，照样当"不知道队列"，回去重读）。
+        """
+        if self.store is None:
+            return
+        try:
+            used = self.store.get("queue_used")
+            total = self.store.get("queue_total")
+            expire = self.store.get("queue_expire_wall")
+        except Exception as exc:  # 状态文件坏了不影响开机
+            log.warning("读队列记忆失败：%s", exc)
+            return
+        if used is None or total is None or expire is None:
+            return
+        try:
+            remaining = float(expire) - time.time()
+            pair = (int(used), int(total))
+        except (TypeError, ValueError):
+            return
+        if remaining <= 0 or not 0 <= pair[0] <= pair[1]:
+            return
+        age = max(0.0, QUEUE_TTL_S - remaining)
+        self.state = self.state.copy(queue=pair, queue_ts=self.clock() - age, queue_stale=False)
+        log.info("队列记忆：%d/%d（%.0f 秒前读到）", pair[0], pair[1], age)
+
+    def _persist_queue(self, previous: WorldState, now: float) -> None:
+        """队列读数变了就写一次状态文件；没给 store 就什么也不做。"""
+        if self.store is None:
+            return
+        state = self.state
+        if state.queue is None or state.queue_ts is None:
+            return
+        if state.queue == previous.queue and state.queue_ts == previous.queue_ts:
+            return
+        age = max(0.0, now - state.queue_ts)
+        try:
+            self.store.update(
+                {
+                    "queue_used": int(state.queue[0]),
+                    "queue_total": int(state.queue[1]),
+                    "queue_expire_wall": time.time() + (QUEUE_TTL_S - age),
+                },
+                flush=True,
+            )
+        except Exception as exc:  # 磁盘满 / 权限：记一条，别让主循环崩
+            log.warning("队列记忆落盘失败：%s", exc)
+
+    def _restore_must(self) -> None:
+        """从 `state.json` 捞回扩建条件（必升建筑 + 需要的等级）。
+
+        没有它，重启后 tier 0 一直是空的，要等队列满了才有人去看扩建面板；
+        真机上队列很难满，等于这条规则永远不生效。
+        """
+        if self.store is None:
+            return
+        try:
+            raw = self.store.get("must_build")
+            seen_wall = self.store.get("must_seen_wall")
+        except Exception as exc:
+            log.warning("读必升清单记忆失败：%s", exc)
+            return
+        items: list[MustBuild] = []
+        for entry in raw or []:
+            try:
+                cur = entry.get("cur")
+                items.append(
+                    MustBuild(
+                        name=str(entry["name"]),
+                        required=int(entry["required"]),
+                        cur=None if cur is None else int(cur),
+                    )
+                )
+            except (AttributeError, KeyError, TypeError, ValueError):
+                continue
+        if not items:
+            return
+        seen_at: float | None = None
+        if seen_wall is not None:
+            try:
+                age = max(0.0, time.time() - float(seen_wall))
+            except (TypeError, ValueError):
+                age = None
+            if age is not None:
+                seen_at = self.clock() - age
+        self.state = self.state.copy(must_build=tuple(items), must_seen_at=seen_at)
+        log.info("必升清单记忆：%d 栋", len(items))
+
+    def _persist_must(self, previous: WorldState) -> None:
+        """扩建条件变了就写一次；没给 store 就什么也不做。"""
+        if self.store is None:
+            return
+        state = self.state
+        if state.must_build == previous.must_build and state.must_seen_at == previous.must_seen_at:
+            return
+        if not state.must_build:
+            return
+        age = 0.0 if state.must_seen_at is None else max(0.0, self.clock() - state.must_seen_at)
+        try:
+            self.store.update(
+                {
+                    "must_build": [
+                        {"name": item.name, "required": int(item.required), "cur": item.cur}
+                        for item in state.must_build
+                    ],
+                    "must_seen_wall": time.time() - age,
+                },
+                flush=True,
+            )
+        except Exception as exc:  # 磁盘满 / 权限：记一条，别让主循环崩
+            log.warning("必升清单落盘失败：%s", exc)
 
     # ---------------- 内部 ----------------
     def _schedule(self, now: float, obs: Observation, step: Step) -> float:

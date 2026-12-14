@@ -28,11 +28,32 @@ UNKNOWN_LEVEL = 0
 
 # 卡片区覆盖底部整条，会读到按钮文字（真机踩过：把「参与寻宝加速基地升级」
 # 「装备生效中」当建筑点了一下）。这些永远不是建筑，连 allow_unknown 也不许点。
-JUNK_CARD_WORDS = ("任务", "装备生效", "寻宝", "加速", "领取", "前往", "一键", "建造队列")
+JUNK_CARD_WORDS = (
+    "任务",
+    "装备生效",
+    "寻宝",
+    "加速",
+    "领取",
+    "前往",
+    "一键",
+    "建造队列",
+    # 详情页的按钮文字也会被卡片区 OCR 读到（详情面板盖在建设页上时卡片框和
+    # `btn_enhance` 框重叠），`allow_unknown` 下这些词绝不能当成建筑名去点。
+    "强化",
+    "升级",
+    "返回",
+    "关闭",
+    "建造中",
+)
 
 # 结尾这些字符是罗马数字 1 的常见读法；数字 2/3 是不同建筑，不能抹掉。
 _ROMAN_ONE_TAIL = frozenset({"I", "Ⅰ", "ⅰ", "l"})
 _SPACE_RE = re.compile(r"\s+")
+
+# 必升清单（扩建条件）的保鲜期：升完一栋，条件就会变。超过一天的那份只当参考，
+# 原因里要写明"几小时前读到的"；超过两天直接不再排 tier 0，宁可去看一次面板。
+MUST_STALE_S = 24 * 3600.0
+MUST_DROP_S = 48 * 3600.0
 
 
 @dataclass(frozen=True)
@@ -44,6 +65,9 @@ class Card:
     total: int | None = None
     cx: int = 0
     cy: int = 0
+    # 卡片上读到的升级倒计时（秒）。有值就说明这栋楼正在升级，点进去只有「加速」；
+    # None = 没有倒计时或没读到（不能因为读不到就当成"在升级"）。
+    remaining_s: int | None = None
 
 
 @dataclass(frozen=True)
@@ -58,11 +82,16 @@ class Target:
 
 @dataclass(frozen=True)
 class MustBuild:
-    """扩建条件里的一栋必升建筑；cur 是面板读到的当前等级，读不出为 None。"""
+    """扩建条件里的一栋必升建筑；cur 是面板读到的当前等级，读不出为 None。
+
+    `age_s` 只在“清单是从 state.json 捞回来的”时有值：多久以前读到的。它不改判定，
+    只为了让日志/原因能说清“这条要求是几小时前的”，人工排查时才看得懂。
+    """
 
     name: str
     required: int
     cur: int | None = None
+    age_s: float | None = None
 
 
 @dataclass(frozen=True)
@@ -223,6 +252,32 @@ def _reached(card: Card, want: int) -> bool:
     return card.cur >= want
 
 
+def _upgrading(card: Card) -> bool:
+    """这栋楼正在升级吗（卡片上读到倒计时）。
+
+    读到倒计时就跳过：详情页的按钮这时是「加速」，点进去只会白跑一趟再退出来。
+    读不出时间（None）不算在升级——不能因为 OCR 没读清就把能升的楼全跳过。
+    """
+    return card.remaining_s is not None and card.remaining_s > 0
+
+
+def _remaining_text(seconds: int) -> str:
+    """`3583` → `59 分 43 秒`；只用于日志/原因，不参与判定。"""
+    if seconds >= 3600:
+        return f"{seconds // 3600} 小时 {seconds % 3600 // 60} 分"
+    if seconds >= 60:
+        return f"{seconds // 60} 分 {seconds % 60} 秒"
+    return f"{seconds} 秒"
+
+
+def _skip_upgrading(card: Card) -> bool:
+    """在选卡循环里用：正在升级就记一条 debug 并返回 True（调用方 continue）。"""
+    if not _upgrading(card):
+        return False
+    log.debug("跳过「%s」：升级中（还剩 %s）", card.name, _remaining_text(card.remaining_s or 0))
+    return True
+
+
 def _is_done(done: frozenset[str], names: Iterable[str], levels: Iterable[int | None]) -> bool:
     """done 里的 "名字@目标等级" 命中了吗（名字和等级各给几个候选写法）。"""
     keys = {
@@ -264,6 +319,8 @@ def _pick_target(
     for card, resolved in pairs:
         if resolved is None or normal_name(resolved) != wanted:
             continue
+        if _skip_upgrading(card):
+            continue
         want, notes = _want_level(target.target_level, card)
         if _reached(card, want):
             continue
@@ -286,11 +343,16 @@ def _pick_must(
     now: float,
 ) -> Decision | None:
     """必升：扩建条件要的等级，哪怕撞上黑名单也照选（否则扩建永久卡死）。"""
+    if item.age_s is not None and item.age_s > MUST_DROP_S:
+        # 两天前的扩建条件：别再为它排 tier 0，让 `expand_base` 去读一次新的
+        return None
     if item.cur is not None and item.cur >= item.required:
         return None  # 扩建面板自己说它到位了
     target = _find_target(order, item.name)
     for card, resolved in pairs:
         if not _same_building(item.name, card.name, resolved):
+            continue
+        if _skip_upgrading(card):
             continue
         want, notes = _want_level(item.required, card)
         if _reached(card, want):
@@ -299,6 +361,8 @@ def _pick_must(
             continue
         if _cooling(cooldown, (item.name, card.name), now):
             continue
+        if item.age_s is not None and item.age_s >= MUST_STALE_S:
+            notes.append(f"来自 {item.age_s / 3600:.0f} 小时前读到的扩建条件")
         overrides = _override_notes(target, item)
         if overrides:
             log.warning("必升优先，覆盖路线图：%s（%s）", item.name, "；".join(overrides))
@@ -334,6 +398,8 @@ def _pick_unknown(
     """allow_unknown：名单外建筑按满级兜底成 tier 2，但横幅/按钮文字仍然不许点。"""
     for card, resolved in pairs:
         if resolved is not None or _is_junk(card.name):
+            continue
+        if _skip_upgrading(card):
             continue
         want, notes = _want_level(None, card)
         if _reached(card, want):

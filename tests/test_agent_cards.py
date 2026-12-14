@@ -270,3 +270,70 @@ def test_decision_is_frozen():
     assert isinstance(decision, Decision)
     with pytest.raises((AttributeError, TypeError)):
         decision.target_level = 4  # type: ignore[misc]
+
+
+# ---------------------------------------------------------------- 升级中的卡片
+# 卡片上读到倒计时（`⏱ 00:59:43`）就说明这栋楼正在升级：详情页按钮这时是
+# 「加速」，点进去只会白跑一趟再退出来。选卡阶段就要跳过。
+
+
+def test_upgrading_card_is_skipped_for_another_one():
+    decision = select_card(
+        _profile(Target("通用港口4", 5), Target("仓库扩展", 5)),
+        [Card("通用港口4", 2, 4, remaining_s=3599), Card("仓库扩展", 2, 4)],
+    )
+    assert decision is not None
+    assert decision.card.name == "仓库扩展"
+
+
+def test_all_cards_upgrading_means_no_decision():
+    decision = select_card(_profile(Target("通用港口4", 5)), [Card("通用港口4", 2, 4, remaining_s=60)])
+    assert decision is None
+
+
+def test_unknown_remaining_does_not_skip():
+    """读不出倒计时（None）不能当成"在升级"，否则能升的楼全被跳过。"""
+    decision = select_card(_profile(Target("仓库扩展", 5)), [Card("仓库扩展", 2, 4)])
+    assert decision is not None
+
+
+def test_upgrading_must_build_is_skipped_this_round():
+    """必升建筑正在升级：这一轮不点它，但原因要能看出来，不是"必升丢了"。"""
+    decision = select_card(
+        _profile(Target("主力舰生产线I", 5)),
+        [Card("主力舰生产线", 1, 5, remaining_s=120)],
+        must_build=(MustBuild("主力舰生产线I", required=3),),
+    )
+    assert decision is None
+
+
+@pytest.mark.parametrize("name", ["强化", "升级", "返回", "关闭", "建造中"])
+def test_button_words_are_never_cards_even_when_unknown_allowed(name):
+    """详情页按钮文字落进卡片区时，`allow_unknown` 也不许点（真机框重叠过）。"""
+    assert select_card(_profile(allow_unknown=True), [Card(name, None, None)]) is None
+
+
+# ---------------------------------------------------------------- 必升清单的保鲜期
+# 扩建条件是会变的（升完一栋就换），从 state.json 捞回来的那份要能看出"几小时前的"。
+
+
+def test_stale_must_build_reason_says_how_old():
+    decision = select_card(
+        _profile(Target("主力舰生产线I", 5)),
+        [Card("主力舰生产线", 1, 5)],
+        must_build=(MustBuild("主力舰生产线I", required=3, cur=1, age_s=30 * 3600),),
+    )
+
+    assert decision is not None and decision.tier == 0
+    assert "小时前" in decision.reason
+
+
+def test_must_build_older_than_two_days_is_dropped():
+    """两天前的条件不再排 tier 0：让 `expand_base` 去看一次新的，别凭旧条件升楼。"""
+    decision = select_card(
+        _profile(Target("主力舰生产线I", 1)),
+        [Card("主力舰生产线", 1, 5)],
+        must_build=(MustBuild("主力舰生产线I", required=3, cur=1, age_s=50 * 3600),),
+    )
+
+    assert decision is None

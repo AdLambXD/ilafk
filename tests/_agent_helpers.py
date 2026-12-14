@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import random
 
-from ilafk.agent.cards import Card, Profile, Target, select_card
+from ilafk.agent.cards import Card, MustBuild, Profile, Target, select_card
 from ilafk.agent.engine import WorldState, merge, next_step
 from ilafk.core.uimap import CardRow
 from ilafk.ui.observation import (
@@ -36,6 +36,24 @@ def profile(*names: str, allow_unknown: bool = False, enhance: bool = True) -> P
 
 def card(name: str, cur: int | None = 2, total: int | None = 8, cx: int = 400, cy: int = 900) -> CardRow:
     return CardRow(name=name, cx=cx, cy=cy, cur=cur, total=total)
+
+
+def known_must(
+    name: str = "通用港口",
+    required: int = 5,
+    cur: int | None = 5,
+    now: float = NOW,
+) -> WorldState:
+    """「扩建条件已经读过、而且都到位」的起始状态。
+
+    冷启动规则：必升清单从没读到过时，第一轮会先去看一次扩建面板
+    （`goal == "expand_base"`）。想测后面的事（选卡、待机、恢复）的用例用这个
+    把"读过面板"这一步补上，别让每个用例都被那一轮带偏。
+    """
+    return WorldState(
+        must_build=(MustBuild(name=name, required=required, cur=cur),),
+        must_seen_at=now,
+    )
 
 
 def base_main(queue: tuple[int, int] | None = (1, 2), timers: tuple = ()) -> Observation:

@@ -27,7 +27,7 @@ from ..ui.observation import (
     PAGE_UNKNOWN,
     Observation,
 )
-from .cards import Decision, MustBuild
+from .cards import MUST_DROP_S, Decision, MustBuild
 from .goals import WorldView
 
 # 队列读数多久算过期：过了就回基地主界面重读，不在建设页凭旧数据选卡
@@ -68,6 +68,9 @@ class WorldState:
     timers: tuple[Any, ...] = ()
     cards: tuple[Any, ...] = ()
     must_build: tuple[MustBuild, ...] = ()
+    # 必升清单是什么时候读到的（单调时钟）。`None` = 从没读到过（冷启动/重启还没看面板）。
+    # 它同时决定"要不要先去看一次扩建面板"和"这份清单还算不算新鲜"。
+    must_seen_at: float | None = None
     conditions: str = ""
 
     done: set[str] = field(default_factory=set)
@@ -167,6 +170,7 @@ def merge(previous: WorldState, obs: Observation, *, now: float | None = None) -
             parsed = parse_conditions(conditions)
             if parsed:
                 state.must_build = parsed
+                state.must_seen_at = now if now is not None else previous.must_seen_at
 
     # 扩建面板：自己点了但没开，记一次；开着就清零
     if obs.modal == MODAL_EXPAND:
@@ -198,12 +202,12 @@ def panel_blocks(state: WorldState) -> bool:
 
 def must_pending(state: WorldState, now: float) -> bool:
     """必升还有没到位的吗——只在队列确认有空位时才认，没空位点了也建不了。"""
-    if not state.must_build:
-        return False
     queue = queue_now(state, now)
     if queue is None or queue[0] >= queue[1]:
         return False
-    return any(item.cur is None or item.cur < item.required for item in state.must_build)
+    return any(
+        item.cur is None or item.cur < item.required for item in must_for_decision(state, now)
+    )
 
 
 def conditions_ok(state: WorldState) -> bool:
@@ -225,12 +229,45 @@ def expand_ready(state: WorldState) -> bool:
     return conditions_ok(state) and clickable(state.obs, "expand_submit")
 
 
+def must_age(state: WorldState, now: float) -> float | None:
+    """必升清单是多久以前读到的（秒）；从没读到过返回 `None`。"""
+    if state.must_seen_at is None:
+        return None
+    return max(0.0, now - state.must_seen_at)
+
+
+def must_for_decision(state: WorldState, now: float) -> tuple[MustBuild, ...]:
+    """现在还能拿去做 tier 0 的必升清单。
+
+    两天前的扩建条件不再参与选卡（`expand_due` 会让我们先去看一次面板）；
+    一天到两天之间的仍然用，但把年龄带给 `_pick_must`，让原因里写清"几小时前的"。
+    """
+    if not state.must_build:
+        return ()
+    age = must_age(state, now)
+    if age is None:
+        return state.must_build
+    if age > MUST_DROP_S:
+        return ()
+    return tuple(replace(item, age_s=age) for item in state.must_build)
+
+
 def expand_due(state: WorldState, now: float) -> bool:
-    """该去看一眼扩建面板了吗：自己开着的算，队列满了且隔够久了也算。"""
+    """该去看一眼扩建面板了吗。
+
+    三种情况都算该去：自己开着、必升清单没有/太旧（冷启动先读一次，否则 tier 0
+    永远空着等队列满）、队列满了且隔够久了。
+    """
     if state.expand_attempt:
         return True
     queue = queue_now(state, now)
-    if queue is None or queue[0] < queue[1]:
+    if queue is None:
+        return False
+    if not must_for_decision(state, now):
+        # 冷启动 / 清单过期：先去看一次面板。`expand_checked_at` 同时是"别反复开门"
+        # 的刹车——读不到条件也不能每轮都去拖一次徽章。
+        return state.expand_checked_at is None or now - state.expand_checked_at >= EXPAND_RECHECK_S
+    if queue[0] < queue[1]:
         return False
     return state.expand_checked_at is None or now - state.expand_checked_at >= EXPAND_RECHECK_S
 

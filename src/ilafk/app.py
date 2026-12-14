@@ -125,6 +125,8 @@ class Application:
             journal=JsonlJournal(LOG_DIR / JOURNAL_NAME),
             dry_run=dry_run,
             on_failure=self._save_failure,
+            # 队列读数的长期记忆：重启后不用先跑回基地主界面重读（120 秒内有效）
+            store=self.state,
         )
 
     def _grab_frame(self):

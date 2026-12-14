@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from _agent_helpers import NOW, base_build, base_main, card, profile
+from _agent_helpers import NOW, base_build, base_main, card, known_must, profile
 from ilafk.agent.cards import MustBuild
 from ilafk.agent.engine import QUEUE_TTL_S, apply_step, merge, next_step
 from ilafk.agent.state import WorldState, queue_now
@@ -41,7 +41,7 @@ def test_merge_parses_conditions_into_must_build() -> None:
 
 def test_merge_drops_visit_when_page_changes() -> None:
     # 先回基地主界面读队列（空位才允许选卡），再进建设页点卡片
-    state = merge(WorldState(), base_main(queue=(0, 2)), now=NOW)
+    state = merge(known_must(), base_main(queue=(0, 2)), now=NOW)
     state = merge(state, base_build(cards=(card("通用港口"),)), now=NOW)
     step = next_step(state, profile("通用港口"), now=NOW)
     assert step.visit is not None

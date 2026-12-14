@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import json
 import random
+import time
 from types import SimpleNamespace
 
-from ilafk.agent.cards import Profile, Target
+from ilafk.agent.cards import MustBuild, Profile, Target
+from ilafk.agent.engine import WorldState
 from ilafk.agent.loop import (
     REPEAT_LIMIT,
     STUCK_BACKOFF_S,
@@ -18,6 +20,8 @@ from ilafk.agent.loop import (
     Loop,
 )
 from ilafk.agent.profile import profile_from_config
+from ilafk.agent.state import queue_now
+from ilafk.core.state import StateStore
 from ilafk.exec.actions import blocked as blocked_result
 from ilafk.exec.actions import done
 from ilafk.ui.observation import PAGE_BASE_BUILD, PAGE_BASE_MAIN, PAGE_UNKNOWN, Observation
@@ -73,7 +77,7 @@ def base_main(queue=(1, 2)) -> Observation:
     return Observation(page=PAGE_BASE_MAIN, queue=queue, score=0.9)
 
 
-def make_loop(*obs: Observation, results=(), dry_run: bool = False, journal=None) -> Loop:
+def make_loop(*obs: Observation, results=(), dry_run: bool = False, journal=None, store=None) -> Loop:
     return Loop(
         grab=frame,
         observer=FakeObserver(*obs),
@@ -83,6 +87,20 @@ def make_loop(*obs: Observation, results=(), dry_run: bool = False, journal=None
         clock=FakeClock(),
         rng=random.Random(0),
         dry_run=dry_run,
+        store=store,
+        initial=checked_state(),
+    )
+
+
+def checked_state() -> WorldState:
+    """「扩建条件读过、而且都到位」的起始状态。
+
+    冷启动规则：必升清单从没读到过时，第一轮会先去看扩建面板（goal=expand_base）。
+    这个文件测的是"一轮一步 / 卡住退避 / 影子不点"，用这个把那一步补上。
+    """
+    return WorldState(
+        must_build=(MustBuild("通用港口", required=5, cur=5),),
+        must_seen_at=NOW,
     )
 
 
@@ -316,3 +334,103 @@ def test_profile_from_config_maps_level_zero_to_none() -> None:
 def test_profile_from_config_with_broken_config_means_click_nothing() -> None:
     assert profile_from_config(None).order == ()
     assert profile_from_config({"active": "没有这个方案", "profiles": {}}).order == ()
+
+
+# ---------------------------------------------------------------- 长期记忆：队列读数
+# 进程重启后不该再跑一趟基地主界面才知道队列几格。存的是墙上时间，重启放了
+# 半小时就自然过期（宁可重读，也不拿半小时前的空位去点卡片）。
+
+
+def test_queue_is_remembered_across_restart(tmp_path) -> None:
+    path = tmp_path / "state.json"
+    first = make_loop(base_main(queue=(1, 2)), store=StateStore(path))
+    first.tick(NOW)
+    assert StateStore(path).get("queue_used") == 1
+    assert StateStore(path).get("queue_total") == 2
+
+    second = make_loop(Observation(), store=StateStore(path))
+
+    assert second.state.queue == (1, 2)
+    assert queue_now(second.state, second.clock()) == (1, 2)
+
+
+def test_expired_queue_memory_is_ignored(tmp_path) -> None:
+    path = tmp_path / "state.json"
+    store = StateStore(path)
+    store.update(
+        {"queue_used": 0, "queue_total": 2, "queue_expire_wall": time.time() - 5},
+        flush=True,
+    )
+
+    loop = make_loop(Observation(), store=StateStore(path))
+
+    assert loop.state.queue is None
+    assert queue_now(loop.state, loop.clock()) is None
+
+
+def test_without_store_nothing_is_remembered(tmp_path) -> None:
+    """不传 store：行为和以前完全一样（单测/影子跑不想写用户的 state.json）。"""
+    loop = make_loop(base_main(queue=(1, 2)))
+    loop.tick(NOW)
+
+    assert loop.state.queue == (1, 2)
+    assert loop.store is None
+    assert make_loop(Observation()).state.queue is None
+
+
+def test_store_write_failure_does_not_break_the_loop() -> None:
+    class BrokenStore:
+        def get(self, key, default=None):
+            return default
+
+        def update(self, values, flush: bool = False) -> None:
+            raise OSError("disk full")
+
+    loop = make_loop(base_main(queue=(1, 2)), store=BrokenStore())
+
+    assert loop.tick(NOW) is not None
+    assert loop.rounds == 1
+
+
+# ---------------------------------------------------------------- 长期记忆：必升清单
+
+
+def test_must_build_is_remembered_across_restart(tmp_path) -> None:
+    """扩建条件读过一次就记住（名字 + 需要等级）：重启后 tier 0 立刻能用。"""
+    path = tmp_path / "state.json"
+    obs = Observation(page=PAGE_BASE_BUILD, score=0.9)
+    obs.texts["expand_conditions"] = "主力舰生产线 1/3 | 通用港口3 2/4"
+
+    first = make_loop(obs, store=StateStore(path))
+    first.tick(NOW)
+
+    saved = StateStore(path).get("must_build")
+    assert [item["name"] for item in saved] == ["主力舰生产线", "通用港口3"]
+    assert [item["required"] for item in saved] == [3, 4]
+
+    second = make_loop(Observation(), store=StateStore(path))
+
+    assert [item.name for item in second.state.must_build] == ["主力舰生产线", "通用港口3"]
+    assert second.state.must_seen_at is not None
+
+
+def test_broken_must_memory_is_ignored(tmp_path) -> None:
+    """状态文件里那几行坏了就当没读过：不许带着半条清单去升楼。"""
+    path = tmp_path / "state.json"
+    store = StateStore(path)
+    store.update(
+        {"must_build": [{"name": "主力舰生产线"}, {"required": 3}], "must_seen_wall": time.time()},
+        flush=True,
+    )
+
+    loop = Loop(
+        grab=frame,
+        observer=FakeObserver(Observation()),
+        executor=FakeExecutor(),
+        profile=profile("通用港口"),
+        clock=FakeClock(),
+        rng=random.Random(0),
+        store=StateStore(path),
+    )
+
+    assert loop.state.must_build == ()

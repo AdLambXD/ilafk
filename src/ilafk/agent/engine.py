@@ -39,6 +39,7 @@ from .state import (
     clickable,
     expand_ready,
     merge,
+    must_for_decision,
     parse_conditions,
     queue_now,
     world_view,
@@ -206,7 +207,9 @@ def _fill(state: WorldState, profile: Profile, goal: Goal, now: float, rng) -> S
         )
 
     cards = [_as_card(item) for item in state.cards]
-    decision = select_card(profile, cards, state.must_build, state.done, state.cooldown, now)
+    decision = select_card(
+        profile, cards, must_for_decision(state, now), state.done, state.cooldown, now
+    )
     if decision is None:
         return Step(
             goal=goal.name,
@@ -279,6 +282,7 @@ def _as_card(row: Any) -> Card:
         total=getattr(row, "total", None),
         cx=int(getattr(row, "cx", 0) or 0),
         cy=int(getattr(row, "cy", 0) or 0),
+        remaining_s=getattr(row, "remaining_s", None),
     )
 
 

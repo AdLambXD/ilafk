@@ -188,6 +188,8 @@ class CardRow:
     cy: int
     cur: int | None = None
     total: int | None = None
+    # 卡片上的升级倒计时（秒）；读不出/没有就是 None，不是 0
+    remaining_s: int | None = None
 
     @property
     def label(self) -> str:
@@ -237,6 +239,70 @@ def parse_card_level(text: str) -> tuple[int, int] | None:
 def clean_card_name(text: str) -> str:
     """OCR 常在名字前后粘上边框（「主力舰生产线l」）：只留汉字和数字。"""
     return re.sub(r"^[^\u4e00-\u9fff\d]+|[^\u4e00-\u9fff\d]+$", "", text or "")
+
+
+# 卡片上的升级倒计时：`⏱ 00:59:43` / `12:34` / `1:02:03:04`。
+# 用冒号分隔至少两段数字来认，前后不许紧贴别的数字（避免把 113/4 这类等级读法当时间）。
+_CARD_TIMER_RE = re.compile(r"(?<![\d/／])(\d{1,3}(?:\s*[:：]\s*\d{1,2}){1,3})(?![\d])")
+
+
+def parse_card_timer(text: str) -> int | None:
+    """从卡片上的倒计时文字抠出剩余秒数；不是倒计时就给 `None`。
+
+    卡片正在升级时名字旁边/下面会出现「⏱ 8:15:41」。读得到它，选卡阶段就能跳过
+    这栋楼，不用点进去看到按钮写着「加速」再退出来（真机白跑过好几趟）。
+
+    2 段的按 `分:秒`，3 段按 `时:分:秒`，4 段按 `天:时:分:秒`。分/秒超出范围
+    一律不认——宁可当"没有倒计时"，也不要把别的数字凑成时间。
+    """
+    match = _CARD_TIMER_RE.search(text or "")
+    if not match:
+        return None
+    parts = [int(piece) for piece in re.split(r"[:：]", match.group(1))]
+    if len(parts) == 2:
+        minutes, seconds = parts
+        if minutes > 999 or seconds > 59:
+            return None
+        return minutes * 60 + seconds
+    if len(parts) == 3:
+        hours, minutes, seconds = parts
+        if hours > 999 or minutes > 59 or seconds > 59:
+            return None
+        return hours * 3600 + minutes * 60 + seconds
+    days, hours, minutes, seconds = parts
+    if days > 999 or hours > 23 or minutes > 59 or seconds > 59:
+        return None
+    return days * 86400 + hours * 3600 + minutes * 60 + seconds
+
+
+def _attach_card_timers(
+    rows: list[CardRow],
+    timers: list[tuple[int, int, int]],
+    row_tol: int,
+    max_dx: int = 460,
+) -> None:
+    """把读到的倒计时贴到最近的那张卡片上（同一行、名字右方不太远）。
+
+    贴错比不贴更坏：贴到隔壁卡片会让我们跳过一栋其实能升的楼。所以只认
+    「纵向差够小 + 在名字右边 + 最近」的那一张，一卡最多一个时间。
+    """
+    for cx, cy, seconds in timers:
+        best: CardRow | None = None
+        best_key: tuple[int, int] | None = None
+        for row in rows:
+            if row.remaining_s is not None:
+                continue
+            dy = abs(row.cy - cy)
+            if dy > row_tol:
+                continue
+            dx = cx - row.cx
+            if dx < -40 or dx > max_dx:
+                continue
+            key = (dy, abs(dx))
+            if best_key is None or key < best_key:
+                best_key, best = key, row
+        if best is not None:
+            best.remaining_s = seconds
 
 
 # ---------------- 倒计时 ----------------
@@ -642,10 +708,15 @@ class UiMap:
 
         names: list[tuple[str, int, int]] = []
         levels: list[tuple[int, int, int, int]] = []
+        timers: list[tuple[int, int, int]] = []
         for item in items:
             text = item.text.strip()
             cx = int(item.cx / scale) + x0
             cy = int(item.cy / scale) + y0
+            remaining = parse_card_timer(text)
+            if remaining is not None:
+                timers.append((cx, cy, remaining))
+                continue
             level = parse_card_level(text)
             if level is not None:
                 levels.append((cx, cy, level[0], level[1]))
@@ -680,4 +751,5 @@ class UiMap:
                 )
             )
         rows.sort(key=lambda row: (round(row.cy / 40), row.cx))
+        _attach_card_timers(rows, timers, row_tol * 3)
         return rows
