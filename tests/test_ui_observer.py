@@ -198,6 +198,74 @@ def test_unknown_page_without_probe_notes_reason() -> None:
     assert any("认不出页面" in note for note in obs.notes)
 
 
+def make_detail_page(name: str = "建筑详情") -> PageMap:
+    """只带 `btn_level` 的「建筑详情」页：框与 `assets/ui.toml` 一致。"""
+    return PageMap(
+        name=name,
+        elements=[
+            Element(name="btn_level", type="button", box=(0.15, 0.60, 0.30, 0.66), to="建筑详情"),
+        ],
+        priority=10,
+    )
+
+
+def make_canvas(with_orange: bool) -> Frame:
+    """灰底 + 斜纹（不成黑帧）；`with_orange` 时在 btn_level 框里画一块橙色按钮。"""
+    image = np.full((200, 320, 3), 120, np.uint8)
+    image[::8, :, :] = 40
+    if with_orange:
+        # BGR 橙（H≈16、S=255、V=255）：详情页「升级/建造」的颜色
+        image[122:131, 50:94] = (0, 140, 255)
+    return Frame(image=image, ts=1.5, rect=(0, 0, 320, 200), backend="file")
+
+
+def make_build_detected_uimap() -> FakeUiMap:
+    """`detect` 认成「基地建设」——没有「i」的那种详情布局就是这样。"""
+    uimap = FakeUiMap("基地建设", 0.93)
+    uimap.pages = make_probe_pages()
+    uimap.pages["建筑详情"] = make_detail_page()
+    return uimap
+
+
+def patch_marking_reader(monkeypatch, slug: str, marker: str) -> None:
+    """把读数函数换成只留一个标记的假函数。"""
+
+    def reader(uimap, frame, ocr):
+        obs = Observation()
+        obs.note(marker)
+        return obs
+
+    monkeypatch.setitem(observer_mod.READERS, slug, reader)
+
+
+def test_detail_panel_over_build_uses_detail_reader(monkeypatch) -> None:
+    """详情面板盖在建设页上：页面换成 building_detail，读数也必须换。"""
+    patch_marking_reader(monkeypatch, PAGE_BUILDING_DETAIL, "FAKE_DETAIL_READER")
+    patch_marking_reader(monkeypatch, PAGE_BASE_BUILD, "FAKE_BUILD_READER")
+    observer = Observer(uimap=make_build_detected_uimap(), ocr=object())
+
+    obs = observer.observe(make_canvas(with_orange=True))
+
+    assert obs.page == PAGE_BUILDING_DETAIL
+    assert "FAKE_DETAIL_READER" in obs.notes
+    assert "FAKE_BUILD_READER" not in obs.notes
+    assert any("详情面板开着" in note for note in obs.notes)
+
+
+def test_build_page_without_orange_keeps_build_reader(monkeypatch) -> None:
+    """同一张底图去掉橙色块：真建设页还是 base_build，用建设页的读数函数。"""
+    patch_marking_reader(monkeypatch, PAGE_BUILDING_DETAIL, "FAKE_DETAIL_READER")
+    patch_marking_reader(monkeypatch, PAGE_BASE_BUILD, "FAKE_BUILD_READER")
+    observer = Observer(uimap=make_build_detected_uimap(), ocr=object())
+
+    obs = observer.observe(make_canvas(with_orange=False))
+
+    assert obs.page == PAGE_BASE_BUILD
+    assert "FAKE_BUILD_READER" in obs.notes
+    assert "FAKE_DETAIL_READER" not in obs.notes
+    assert not any("详情面板开着" in note for note in obs.notes)
+
+
 def test_pages_without_reader_are_reported() -> None:
     """星图这类还没写读数函数的页面：认得出来，但没有 reader。"""
     uimap = FakeUiMap("星图", 0.99)

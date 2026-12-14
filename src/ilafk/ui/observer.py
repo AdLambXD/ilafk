@@ -15,6 +15,11 @@
 
 黑帧不认页面：灰度标准差过小就是纯黑/纯色（实测 81 张失败图里 71 张是全黑），
 直接返回 `blank=True`，让上层去恢复，而不是拿一张黑图去匹配模板。
+
+「建筑详情」有两种布局：一种是带「i」锚点的标准页；另一种是详情面板直接盖在
+「基地建设」页上、左上角没有「i」，`detect` 会把它认成 `base_build`。所以 `detect`
+给出 `base_build` 之后再用详情页升级按钮的橙色占比复核一次（`ORANGE_DETAIL_MIN`），
+是详情就把页面换成 `building_detail`，读数也必须换成 `read_building_detail`。
 """
 
 from __future__ import annotations
@@ -24,6 +29,7 @@ import logging
 import cv2
 
 from ..core.uimap import UiMap
+from .buttons import orange_ratio
 from .observation import (
     MODAL_ACCEL,
     MODAL_EXPAND,
@@ -49,6 +55,18 @@ BLANK_STD = 2.0
 # 认页面时低于这个分数就当 unknown，宁可不认识也不要认错。
 MIN_PAGE_SCORE = 0.55
 
+# 「详情面板盖在建设页上」这一种详情布局的复核阈值：在 `建筑详情.btn_level`
+# 标定框（`assets/ui.toml` 归一化 0.15, 0.60, 0.30, 0.66）里量橙色占比
+# （`buttons.orange_ratio`，真机实测报告见下）。
+#
+# 实测依据（`reports/` 里 2560×1600、文件名不以 `calib_` 开头的帧）：
+# 真建设页 77 张占比全是 0.000；另有 7 张 0.639~0.640，逐张看图确认都是
+# 详情面板盖在建设页上的帧（`before_x.png`、`uimap_verify_基地建设.png`、
+# `card_maintain_0of3.png`、`dbg_now.png`、`manual_20261212_161548.png`、
+# `mines_20261208_194826_view.png`、`mines_20261208_194828_view.png`）。
+# 空档 0.022 → 0.639，取 0.30。
+ORANGE_DETAIL_MIN = 0.30
+
 READERS = {
     PAGE_BASE_MAIN: read_base_main,
     PAGE_BASE_BUILD: read_base_build,
@@ -71,6 +89,19 @@ def is_blank(image) -> bool:
         return True
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image
     return float(gray.std()) < BLANK_STD
+
+
+def detail_panel_orange(uimap: UiMap, image) -> float:
+    """`建筑详情.btn_level` 标定框里的橙色占比；没这一页/没这个框就是 0.0。
+
+    纯图像、纯函数：同一帧 + 同一份 `ui.toml` 永远得到同一个数，影子模式才能逐帧 diff。
+    """
+    page = uimap.page(PAGE_NAMES[PAGE_BUILDING_DETAIL])
+    element = page.find("btn_level") if page else None
+    if element is None:
+        return 0.0
+    height, width = image.shape[:2]
+    return orange_ratio(image, element.px(width, height))
 
 
 class Observer:
@@ -126,6 +157,15 @@ class Observer:
         if page_map is None or score < MIN_PAGE_SCORE:
             slug = PAGE_UNKNOWN
 
+        # 「详情面板盖在建设页上」的详情布局没有「i」锚点，会落到 `base_build`。
+        # 详情页的橙色「升级/建造」按钮正好在 `btn_level` 标定框里，用它复核：
+        # 是详情就换页面，读数也必须跟着换成 `read_building_detail`，否则上层
+        # 拿到的仍是一份建设页读数（没有等级、没有按钮），会以为"点了没反应"。
+        detail_by_orange = False
+        if slug == PAGE_BASE_BUILD and detail_panel_orange(self.uimap, image) >= ORANGE_DETAIL_MIN:
+            slug = PAGE_BUILDING_DETAIL
+            detail_by_orange = True
+
         # 浮层每帧都探：面板可以盖在认得出来的页面上（「一键升级面板」就盖在
         # 基地建设页上，页面分数还并列），只在"认不出"时探会漏掉它。
         probe = self.probe_modal(image)
@@ -154,6 +194,8 @@ class Observer:
         result.page = slug
         result.score = float(score)
         result.ts = ts
+        if detail_by_orange:
+            result.note("详情面板开着，按建筑详情读")
         if modal is not None:
             if result.modal is None:
                 result.modal = modal
