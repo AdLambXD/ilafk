@@ -167,3 +167,35 @@ def test_wait_for_zero_timeout_still_looks_once() -> None:
         observer, grab, Expect(page="star_map", timeout_s=0.0), sleep=clock.sleep, clock=clock.clock
     )
     assert seen is None and "超时" in reason
+
+
+def test_modal_expectation_sees_the_panel():
+    """浮层期望：点开扩建面板后 `modal` 就是 `expand`（真机上靠它确认点开没有）。"""
+    obs = Observation(page="基地建设", modal="expand")
+
+    ok, reason = matches(obs, Expect(modal="expand"))
+
+    assert ok is True and "expand" in reason
+
+
+def test_modal_expectation_waits_for_a_slow_panel():
+    """面板有开启动画：第一帧还没出来时不能当失败，要再看几眼。"""
+    clock = FakeClock()
+    observer = FakeObserver(
+        Observation(page="基地建设"),
+        Observation(page="基地建设"),
+        Observation(page="基地建设", modal="expand"),
+    )
+
+    seen, reason = wait_for(
+        observer,
+        grab,
+        Expect(modal="expand", timeout_s=3.0),
+        sleep=clock.sleep,
+        clock=clock.clock,
+        poll_s=0.25,
+    )
+
+    assert seen is not None and seen.modal == "expand"
+    assert observer.calls == 3
+    assert "expand" in reason

@@ -49,6 +49,12 @@ def matches(obs: Observation, expect: Expect) -> tuple[bool, str]:
         else:
             misses.append(f"文字里没有「{expect.text}」")
 
+    if expect.modal:
+        if obs.modal == expect.modal:
+            hits.append(f"浮层={obs.modal}")
+        else:
+            misses.append(f"浮层={obs.modal}，期望 {expect.modal}")
+
     if expect.gone:
         # 元素根本没出现在 buttons 里 = 画面上没有它，同样算消失
         state = obs.buttons.get(expect.gone)

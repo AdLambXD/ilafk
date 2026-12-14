@@ -117,8 +117,9 @@ def wait(seconds: float) -> Action:
 
 @dataclass(frozen=True)
 class Expect:
-    """动作之后的期望；三项都是可选的，写几项查几项。
+    """动作之后的期望；几项都是可选的，写几项查几项。
 
+    `modal` 查的是浮层名字（比如点开扩建面板后 `modal == "expand"`），
     `gone` 查的是元素名字（比如关掉面板后 `expand_modal` 应该消失）。
     注意：没有模板图的按钮判不出在不在，`gone` 对它们不可靠，只用于带模板的元素。
     """
@@ -126,6 +127,7 @@ class Expect:
     page: str | None = None
     text: str | None = None
     gone: str | None = None
+    modal: str | None = None
     timeout_s: float = DEFAULT_TIMEOUT_S
 
 
